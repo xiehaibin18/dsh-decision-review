@@ -152,6 +152,7 @@ test('request abort cancels a delayed operation and empty stats remain empty', a
   const stats = await (await empty.request('stats?session=preview')).json()
   expect(stats.reviewed).toBe(0)
   expect(stats.passRate).toBeNull()
+  expect(stats.usage).toBeNull()
 })
 
 test('preview routes reject unknown scenes, cross-origin writes and wrong methods', async () => {

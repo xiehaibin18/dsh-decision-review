@@ -714,4 +714,59 @@ describe('review trail', () => {
     const mode = fs.statSync(path.join(profileDir, 'decision-review.log.jsonl')).mode & 0o777
     expect(mode).toBe(0o600)
   })
+
+  test('aggregates Decisions and session-engine token usage without double-counting cache tokens', () => {
+    const trail = createReviewTrail(profileDir)
+    trail.record({
+      event: 'review',
+      session: 's-usage',
+      engine: 'decisions',
+      route: 'allow',
+      usage: {
+        input_tokens: 10000,
+        output_tokens: 40,
+        input_tokens_details: { cached_tokens: 8000, cache_write_tokens: 1500 },
+      },
+    })
+    trail.record({
+      event: 'review',
+      session: 's-usage',
+      engine: 'session',
+      route: 'ask',
+      usage: {
+        inputTokens: 500,
+        cacheReadTokens: 4000,
+        cacheWriteTokens: 500,
+        outputTokens: 60,
+      },
+    })
+    trail.record({ event: 'review', session: 's-usage', route: 'fail' })
+    trail.record({ event: 'review', session: 's-usage', route: 'allow', usage: {} })
+    expect(trail.stats('s-usage').usage).toStrictEqual({
+      calls: 2,
+      inputTokens: 15000,
+      cachedTokens: 12000,
+      cacheWriteTokens: 2000,
+      outputTokens: 100,
+      cacheHitRate: 80,
+    })
+
+    trail.record({ event: 'review', session: 's-empty', route: 'fail' })
+    expect(trail.stats('s-empty').usage).toBeNull()
+
+    trail.record({
+      event: 'review',
+      session: 's-zero-in',
+      route: 'allow',
+      usage: { input_tokens: 0, output_tokens: 12 },
+    })
+    expect(trail.stats('s-zero-in').usage).toStrictEqual({
+      calls: 1,
+      inputTokens: 0,
+      cachedTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: 12,
+      cacheHitRate: null,
+    })
+  })
 })

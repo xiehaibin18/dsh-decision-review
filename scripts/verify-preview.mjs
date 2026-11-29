@@ -32,6 +32,7 @@ async function statsDetails() {
     const popup = document.querySelector('${statsCard}');
     return { title: document.getElementById(popup.getAttribute('aria-labelledby')).textContent.trim(),
       total: popup.querySelector('.decision-review-stats-total').textContent,
+      usageTotal: popup.querySelector('.decision-review-stats-usage-total')?.textContent ?? null,
       metrics: Object.fromEntries([...popup.querySelectorAll('dl > div')].map(row => [row.querySelector('dt').textContent, row.querySelector('dd').textContent])) };
   })()`)
 }
@@ -390,7 +391,7 @@ try {
   await fill('Decisions 模型', 'unsaved-preview-draft')
   assert.equal(await disabled('运行冒烟测试（3 个场景）'), true)
   await choose('宿主槽位', statsSlot)
-  await until(`${statsPill}?.textContent.includes('自动评审 12 次')`)
+  await until(`${statsPill}?.textContent === '评审 12 · 放行 67%'`)
   assert.equal(await view.evaluate(`${statsPill}.hasAttribute('title')`), false)
   const dock = await view.evaluate(`(() => {
     const stats = document.querySelector('.preview-stats-dock');
@@ -421,7 +422,19 @@ try {
   assert.deepEqual(await statsDetails(), {
     title: '评审统计',
     total: '12',
-    metrics: { 自动放行率: '67%', 自动放行: '8', 转人工审批: '2', 阻止: '1', 评审失败: '1' },
+    usageTotal: '129.6k',
+    metrics: {
+      自动放行率: '67%',
+      自动放行: '8',
+      转人工审批: '2',
+      阻止: '1',
+      评审失败: '1',
+      缓存命中率: '82%',
+      输入: '128.4k',
+      缓存读取: '105.2k',
+      缓存写入: '14.8k',
+      输出: '1.2k',
+    },
   })
   const light = await statsGeometry()
   await view.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: light.cardX, y: light.cardY })
@@ -449,7 +462,7 @@ try {
   assert.notEqual(dark.background, light.background)
   await capture('zh-dark-desktop-review-stats')
   await choose('界面语言', 'en')
-  await until(`${statsPill}?.textContent === '12 reviewed · 67% auto-passed'`)
+  await until(`${statsPill}?.textContent === '12 reviewed · 67% passed'`)
   const englishDock = await checkDockTruncation()
   passed('Crowded dock keeps one row and truncates Chinese and English review readings', { chineseDock, englishDock })
   await click('最小窗口')
@@ -460,12 +473,18 @@ try {
   assert.deepEqual(await statsDetails(), {
     title: 'Review stats',
     total: '12',
+    usageTotal: '129.6k',
     metrics: {
       'Auto-pass rate': '67%',
       'Auto-passed': '8',
       'Sent for approval': '2',
       Blocked: '1',
       'Review failures': '1',
+      'Cache hit rate': '82%',
+      Input: '128.4k',
+      'Cache read': '105.2k',
+      'Cache write': '14.8k',
+      Output: '1.2k',
     },
   })
   const minimumStats = await statsGeometry()
@@ -1012,12 +1031,12 @@ last line | 保留空格
   await expectStatsResponse(requestsBeforeError, 503)
   assert.equal(await view.evaluate(`!!${statsPill}`), false)
   await click('恢复接口')
-  await until(`${statsPill}?.textContent.includes('自动评审 12 次')`, 6500)
+  await until(`${statsPill}?.textContent === '评审 12 · 放行 67%'`, 6500)
   const requestsBeforeEmpty = statsRequests().length
   await scene('stats-empty', false)
   await expectStatsResponse(requestsBeforeEmpty, 200)
   await until(`!${statsPill}`)
-  assert.doesNotMatch(await body(), /自动评审 12 次/)
+  assert.doesNotMatch(await body(), /评审 12 · 放行 67%/)
   passed('Stats failure recovers on polling; zero-review fixture hides pill')
   if (checkHmr) {
     await choose('宿主槽位', configSlot)

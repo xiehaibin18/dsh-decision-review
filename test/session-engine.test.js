@@ -111,9 +111,41 @@ describe('session engine through the approval entry point', () => {
     return host.listeners.get('tools/pre-execute')(makeExec(makeSession()), async () => ({ kind: 'allow' }))
   }
 
-  test('allows when the host-protocol stream says allow', async () => {
-    await expect(review([{ type: 'text-delta', index: 0, text: VERDICT }, STOP])).resolves.toStrictEqual({
+  test('allows when the host-protocol stream says allow and records stream token usage', async () => {
+    const session = makeSession('session-usage')
+    host = makeHost({
+      profileContext: { name: 'test', dir: profileDir },
+      stream: () =>
+        streamOf([
+          { type: 'text-delta', index: 0, text: VERDICT },
+          {
+            type: 'usage',
+            usage: { inputTokens: 200, cacheReadTokens: 800, cacheWriteTokens: 0, outputTokens: 24 },
+          },
+          STOP,
+        ]),
+    })
+    apply(host.ctx)
+    await expect(
+      host.listeners.get('tools/pre-execute')(makeExec(session), async () => ({ kind: 'allow' })),
+    ).resolves.toStrictEqual({
       kind: 'allow',
+    })
+    const response = await host.routes
+      .get('/api/decision-review/stats')
+      .fetch(new Request(`http://localhost/api/decision-review/stats?session=${session.id}`))
+    expect(await response.json()).toMatchObject({
+      reviewed: 1,
+      autoAllowed: 1,
+      passRate: 100,
+      usage: {
+        calls: 1,
+        inputTokens: 1000,
+        cachedTokens: 800,
+        cacheWriteTokens: 0,
+        outputTokens: 24,
+        cacheHitRate: 80,
+      },
     })
   })
 

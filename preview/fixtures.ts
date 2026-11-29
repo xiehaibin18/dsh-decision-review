@@ -232,6 +232,7 @@ export function fixtureStats(scene: SceneId): ReviewStats {
         failed: 0,
         approvals: { asked: 0, allowed: 0, rejected: 0, cancelled: 0, unavailable: 0 },
         passRate: null,
+        usage: null,
       }
     : {
         reviewed: 12,
@@ -241,6 +242,14 @@ export function fixtureStats(scene: SceneId): ReviewStats {
         failed: 1,
         approvals: { asked: 2, allowed: 1, rejected: 1, cancelled: 0, unavailable: 0 },
         passRate: 67,
+        usage: {
+          calls: 11,
+          inputTokens: 128400,
+          cachedTokens: 105200,
+          cacheWriteTokens: 14800,
+          outputTokens: 1200,
+          cacheHitRate: 82,
+        },
       }
 }
 

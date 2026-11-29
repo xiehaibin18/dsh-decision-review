@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
-import type { ReviewDecision, ReviewEngine, ReviewStats } from '../shared/contracts.js'
+import type { ReviewDecision, ReviewEngine, ReviewStats, ReviewUsageStats } from '../shared/contracts.js'
 import { isRecord } from './json.js'
 
 export type ReviewRoute = 'allow' | 'ask' | 'final' | 'fail'
@@ -29,7 +29,8 @@ type TrailEntry =
       outcome: ApprovalOutcome
     }
 
-type SessionBucket = Omit<ReviewStats, 'passRate'>
+type UsageBucket = Omit<ReviewUsageStats, 'cacheHitRate'>
+type SessionBucket = Omit<ReviewStats, 'passRate' | 'usage'> & { usage: UsageBucket }
 
 const LOG_FILE = 'decision-review.log.jsonl'
 const LOG_ROTATE_BYTES = 8 * 1024 * 1024
@@ -42,7 +43,44 @@ function newSessionBucket(): SessionBucket {
     finalDenied: 0,
     failed: 0,
     approvals: { asked: 0, allowed: 0, rejected: 0, cancelled: 0, unavailable: 0 },
+    usage: { calls: 0, inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
   }
+}
+
+function nonNegNumber(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+/** Normalize per-review token accounting from either Decisions API (where
+ * `input_tokens` already includes cached read/write tokens) or DSH
+ * `TokenUsage` (where `inputTokens`, `cacheReadTokens`, and `cacheWriteTokens`
+ * are disjoint). Returns null when the record carries no recognized counts. */
+function parseReviewUsage(raw: unknown): Omit<UsageBucket, 'calls'> | null {
+  if (!isRecord(raw)) return null
+  const decisionsInput = nonNegNumber(raw.input_tokens)
+  const decisionsOutput = nonNegNumber(raw.output_tokens)
+  if (decisionsInput !== null || decisionsOutput !== null) {
+    const details = decisionsInput !== null && isRecord(raw.input_tokens_details) ? raw.input_tokens_details : null
+    return {
+      inputTokens: decisionsInput ?? 0,
+      cachedTokens: details ? (nonNegNumber(details.cached_tokens) ?? 0) : 0,
+      cacheWriteTokens: details ? (nonNegNumber(details.cache_write_tokens) ?? 0) : 0,
+      outputTokens: decisionsOutput ?? 0,
+    }
+  }
+  const sessionInput = nonNegNumber(raw.inputTokens)
+  const sessionOutput = nonNegNumber(raw.outputTokens)
+  if (sessionInput !== null || sessionOutput !== null) {
+    const cachedTokens = sessionInput !== null ? (nonNegNumber(raw.cacheReadTokens) ?? 0) : 0
+    const cacheWriteTokens = sessionInput !== null ? (nonNegNumber(raw.cacheWriteTokens) ?? 0) : 0
+    return {
+      inputTokens: (sessionInput ?? 0) + cachedTokens + cacheWriteTokens,
+      cachedTokens,
+      cacheWriteTokens,
+      outputTokens: sessionOutput ?? 0,
+    }
+  }
+  return null
 }
 
 /** Profile-local JSONL trail of review and approval records, plus the
@@ -105,6 +143,14 @@ export function createReviewTrail(profileDirectory: string) {
         else if (entry.route === 'ask') bucket.asked += 1
         else if (entry.route === 'final') bucket.finalDenied += 1
         else if (entry.route === 'fail') bucket.failed += 1
+        const usage = parseReviewUsage(entry.usage)
+        if (usage !== null) {
+          bucket.usage.calls += 1
+          bucket.usage.inputTokens += usage.inputTokens
+          bucket.usage.cachedTokens += usage.cachedTokens
+          bucket.usage.cacheWriteTokens += usage.cacheWriteTokens
+          bucket.usage.outputTokens += usage.outputTokens
+        }
       } else if (entry.event === 'approval') {
         bucket.approvals.asked += 1
         if (entry.outcome === 'allowed-once') bucket.approvals.allowed += 1
@@ -127,7 +173,26 @@ export function createReviewTrail(profileDirectory: string) {
     }
     const bucket = cache.fold.get(sessionId) ?? newSessionBucket()
     const passRate = bucket.reviewed > 0 ? Math.round((100 * bucket.autoAllowed) / bucket.reviewed) : null
-    return { ...bucket, passRate }
+    const usage: ReviewUsageStats | null =
+      bucket.usage.calls > 0
+        ? {
+            ...bucket.usage,
+            cacheHitRate:
+              bucket.usage.inputTokens > 0
+                ? Math.min(100, Math.round((100 * bucket.usage.cachedTokens) / bucket.usage.inputTokens))
+                : null,
+          }
+        : null
+    return {
+      reviewed: bucket.reviewed,
+      autoAllowed: bucket.autoAllowed,
+      asked: bucket.asked,
+      finalDenied: bucket.finalDenied,
+      failed: bucket.failed,
+      approvals: { ...bucket.approvals },
+      passRate,
+      usage,
+    }
   }
 
   return { record, stats }

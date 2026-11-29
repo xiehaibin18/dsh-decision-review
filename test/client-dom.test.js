@@ -191,6 +191,7 @@ describe('composer approval stats pill', () => {
       failed: 0,
       approvals: { asked: 0, allowed: 0, rejected: 0, cancelled: 0, unavailable: 0 },
       passRate: null,
+      usage: null,
       ...overrides,
     })
   }
@@ -242,9 +243,32 @@ describe('composer approval stats pill', () => {
     fetchStats
       .mockResolvedValueOnce(statsResponse())
       .mockResolvedValueOnce(
-        statsResponse({ reviewed: 6, autoAllowed: 3, asked: 1, finalDenied: 1, failed: 1, passRate: 50 }),
+        statsResponse({
+          reviewed: 6,
+          autoAllowed: 3,
+          asked: 1,
+          finalDenied: 1,
+          failed: 1,
+          passRate: 50,
+          usage: null,
+        }),
       )
-      .mockResolvedValueOnce(statsResponse({ reviewed: 8, autoAllowed: 6, asked: 2, passRate: 75 }))
+      .mockResolvedValueOnce(
+        statsResponse({
+          reviewed: 8,
+          autoAllowed: 6,
+          asked: 2,
+          passRate: 75,
+          usage: {
+            calls: 8,
+            inputTokens: 128400,
+            cachedTokens: 105200,
+            cacheWriteTokens: 14800,
+            outputTokens: 1200,
+            cacheHitRate: 82,
+          },
+        }),
+      )
 
     await render('session-test/with space')
     expect(fetchStats.mock.calls.map(([url]) => url)).toEqual([
@@ -256,11 +280,12 @@ describe('composer approval stats pill', () => {
     expect(fetchStats).toHaveBeenCalledTimes(1)
     await advance(1)
     expect(fetchStats).toHaveBeenCalledTimes(2)
-    expect(client.container.textContent).toBe('6 reviewed · 50% auto-passed')
+    expect(client.container.textContent).toBe('6 reviewed · 50% passed')
     expect(trigger().hasAttribute('title')).toBe(false)
     expect(card()).toBeNull()
     await act(async () => trigger().click())
     expect(trigger().getAttribute('aria-expanded')).toBe('true')
+    expect(card().querySelector('.decision-review-stats-section')).toBeNull()
     expect(metrics()).toEqual({
       'Auto-pass rate': '50%',
       'Auto-passed': '3',
@@ -272,13 +297,41 @@ describe('composer approval stats pill', () => {
     hidden = true
     await advance(8000)
     expect(fetchStats).toHaveBeenCalledTimes(2)
-    expect(trigger().textContent).toBe('6 reviewed · 50% auto-passed')
+    expect(trigger().textContent).toBe('6 reviewed · 50% passed')
     hidden = false
     await advance(4000)
     expect(fetchStats).toHaveBeenCalledTimes(3)
-    expect(trigger().textContent).toBe('8 reviewed · 75% auto-passed')
+    expect(trigger().textContent).toBe('8 reviewed · 75% passed')
     expect(card()).not.toBeNull()
-    expect(metrics()['Auto-passed']).toBe('6')
+    expect(card().querySelector('.decision-review-stats-usage-total')?.textContent).toBe('129.6k')
+    expect(metrics()).toEqual({
+      'Auto-pass rate': '75%',
+      'Auto-passed': '6',
+      'Sent for approval': '2',
+      Blocked: '0',
+      'Review failures': '0',
+      'Cache hit rate': '82%',
+      Input: '128.4k',
+      'Cache read': '105.2k',
+      'Cache write': '14.8k',
+      Output: '1.2k',
+    })
+
+    client.language = 'zh'
+    await render('session-test/with space')
+    expect(trigger().textContent).toBe('评审 8 · 放行 75%')
+    expect(metrics()).toEqual({
+      自动放行率: '75%',
+      自动放行: '6',
+      转人工审批: '2',
+      阻止: '0',
+      评审失败: '0',
+      缓存命中率: '82%',
+      输入: '128.4k',
+      缓存读取: '105.2k',
+      缓存写入: '14.8k',
+      输出: '1.2k',
+    })
 
     await client.unmount()
     await advance(8000)
@@ -302,7 +355,7 @@ describe('composer approval stats pill', () => {
 
     try {
       await render('session-old')
-      expect(client.container.textContent).toBe('1 reviewed · 100% auto-passed')
+      expect(client.container.textContent).toBe('1 reviewed · 100% passed')
       await act(async () => trigger().click())
       expect(card()).not.toBeNull()
       await advance(4000)
@@ -319,12 +372,12 @@ describe('composer approval stats pill', () => {
       expect(fetchStats.mock.calls[1][1].signal.aborted).toBe(true)
       expect(client.container.textContent).toBe('')
       await act(async () => current.resolve(currentStats))
-      expect(client.container.textContent).toBe('2 reviewed · 50% auto-passed')
+      expect(client.container.textContent).toBe('2 reviewed · 50% passed')
       expect(trigger().getAttribute('aria-expanded')).toBe('false')
       expect(card()).toBeNull()
 
       await act(async () => previous.resolve(obsoleteStats))
-      expect(client.container.textContent).toBe('2 reviewed · 50% auto-passed')
+      expect(client.container.textContent).toBe('2 reviewed · 50% passed')
 
       await advance(4000)
       expect(fetchStats).toHaveBeenCalledTimes(4)

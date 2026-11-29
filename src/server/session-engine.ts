@@ -1,6 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { ContentBlock, ContentBlockType, GenerateOptions, RequestMessage, StreamChunk } from '@deepseek-ai/dsh-llm'
+import type {
+  ContentBlock,
+  ContentBlockType,
+  GenerateOptions,
+  RequestMessage,
+  StreamChunk,
+  TokenUsage,
+} from '@deepseek-ai/dsh-llm'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type { ReviewDecision, OperatorRule } from '../shared/contracts.js'
@@ -78,6 +85,7 @@ function parseDecision(text: string): SessionDecision {
  * only deltas. */
 class StreamBlockAssembler {
   private readonly partials = new Map<number, PartialBlock>()
+  private latestUsage: TokenUsage | null = null
 
   private ensure(index: number, blockType: ContentBlockType): PartialBlock {
     let partial = this.partials.get(index)
@@ -109,6 +117,8 @@ class StreamBlockAssembler {
         return
       }
       case 'usage':
+        this.latestUsage = chunk.usage
+        return
       case 'finish':
         return
       default:
@@ -124,10 +134,16 @@ class StreamBlockAssembler {
       return { type: partial.blockType }
     })
   }
+
+  usage(): TokenUsage | null {
+    return this.latestUsage
+  }
 }
 
-/** Consume the streamed review answer: zero+ reasoning blocks, one text block, terminal stop. */
-export async function readDecision(stream: AsyncIterable<StreamChunk>): Promise<SessionDecision> {
+/** Consume the streamed review answer and its latest usage snapshot: zero+ reasoning blocks, one text block, terminal stop. */
+async function readDecisionResult(
+  stream: AsyncIterable<StreamChunk>,
+): Promise<{ decision: SessionDecision; usage: TokenUsage | null }> {
   const assembler = new StreamBlockAssembler()
   let finished = false
   for await (const chunk of stream) {
@@ -153,7 +169,12 @@ export async function readDecision(stream: AsyncIterable<StreamChunk>): Promise<
       'decision-review: reviewer must emit zero or more reasoning blocks followed by exactly one text block',
     )
   }
-  return parseDecision(final.text)
+  return { decision: parseDecision(final.text), usage: assembler.usage() }
+}
+
+/** Consume the streamed review answer: zero+ reasoning blocks, one text block, terminal stop. */
+export async function readDecision(stream: AsyncIterable<StreamChunk>): Promise<SessionDecision> {
+  return (await readDecisionResult(stream)).decision
 }
 
 /** Give a session-engine denial the structured `why` and raw `reason` the
@@ -191,8 +212,9 @@ export async function sessionClassifyRisk(
     signal: AbortSignal.any([signal, AbortSignal.timeout(settings.timeoutMs)]),
   }
   const started = Date.now()
-  const decision = sessionDenialDetail(await readDecision(ctx.llm.stream(options)))
-  return { decision, telemetry: { ms: Date.now() - started, answers: null, usage: null } }
+  const result = await readDecisionResult(ctx.llm.stream(options))
+  const decision = sessionDenialDetail(result.decision)
+  return { decision, telemetry: { ms: Date.now() - started, answers: null, usage: result.usage } }
 }
 
 /** Operator rules section appended to the session reviewer's system policy.

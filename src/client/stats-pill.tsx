@@ -60,6 +60,19 @@ export function ApprovalStatsPill({ t, sessionId, api }: PillProps) {
   return <StatsDetails t={t} stats={stats} />
 }
 
+function formatTokenCount(count: number): string {
+  const n = Math.max(0, Math.round(count))
+  if (n < 1_000) return String(n)
+  if (n < 999_950) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')}k`
+  if (n < 999_950_000) return `${(n / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  return `${(n / 1_000_000_000).toFixed(1).replace(/\.0$/, '')}B`
+}
+
+function exactTokenTitle(count: number): string | undefined {
+  const n = Math.max(0, Math.round(count))
+  return n >= 1_000 ? n.toLocaleString('en-US') : undefined
+}
+
 function StatsDetails({ t, stats }: { t: Translate; stats: ReviewStats }) {
   const [container, setContainer] = React.useState<HTMLSpanElement | null>(null)
   const label =
@@ -73,6 +86,22 @@ function StatsDetails({ t, stats }: { t: Translate; stats: ReviewStats }) {
     [t('pill.blocked'), stats.finalDenied],
     [t('pill.failed'), stats.failed],
   ] as const
+  const usage = stats.usage ?? null
+  const totalTokens = usage ? usage.inputTokens + usage.outputTokens : 0
+  const totalTokensText = usage ? formatTokenCount(totalTokens) : ''
+  const usageMetrics = usage
+    ? ([
+        [
+          t('pill.usage.cacheRate'),
+          usage.cacheHitRate === null ? t('pill.unavailable') : usage.cacheHitRate + '%',
+          undefined,
+        ],
+        [t('pill.usage.input'), formatTokenCount(usage.inputTokens), exactTokenTitle(usage.inputTokens)],
+        [t('pill.usage.cacheRead'), formatTokenCount(usage.cachedTokens), exactTokenTitle(usage.cachedTokens)],
+        [t('pill.usage.cacheWrite'), formatTokenCount(usage.cacheWriteTokens), exactTokenTitle(usage.cacheWriteTokens)],
+        [t('pill.usage.output'), formatTokenCount(usage.outputTokens), exactTokenTitle(usage.outputTokens)],
+      ] as const)
+    : null
   return (
     <span className="decision-review-stats" ref={setContainer}>
       <Popover>
@@ -91,13 +120,35 @@ function StatsDetails({ t, stats }: { t: Translate; stats: ReviewStats }) {
             </span>
           </div>
           <dl className="decision-review-stats-list">
-            {metrics.map(([label, value]) => (
-              <div key={label}>
-                <dt>{label}</dt>
+            {metrics.map(([metricLabel, value]) => (
+              <div key={metricLabel}>
+                <dt>{metricLabel}</dt>
                 <dd>{value}</dd>
               </div>
             ))}
           </dl>
+          {usageMetrics && (
+            <div className="decision-review-stats-section">
+              <div className="decision-review-stats-subheader">
+                <span>{t('pill.usage.title')}</span>
+                <span
+                  className="decision-review-stats-usage-total"
+                  aria-label={t('pill.usage.total', { count: totalTokensText })}
+                  title={exactTokenTitle(totalTokens)}
+                >
+                  {totalTokensText}
+                </span>
+              </div>
+              <dl className="decision-review-stats-list">
+                {usageMetrics.map(([metricLabel, value, exact]) => (
+                  <div key={metricLabel}>
+                    <dt>{metricLabel}</dt>
+                    <dd title={exact}>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
         </PopoverContent>
       </Popover>
     </span>

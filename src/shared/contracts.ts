@@ -89,6 +89,15 @@ export interface SaveResponse {
   problems: SettingsIssue[]
 }
 
+export interface ReviewUsageStats {
+  calls: number
+  inputTokens: number
+  cachedTokens: number
+  cacheWriteTokens: number
+  outputTokens: number
+  cacheHitRate: number | null
+}
+
 export interface ReviewStats {
   reviewed: number
   autoAllowed: number
@@ -97,6 +106,7 @@ export interface ReviewStats {
   failed: number
   approvals: { asked: number; allowed: number; rejected: number; cancelled: number; unavailable: number }
   passRate: number | null
+  usage: ReviewUsageStats | null
 }
 
 export type MediumRiskPredicate = 'irreversible_deletion' | 'production_effect' | 'security_change'

@@ -1068,11 +1068,30 @@
 }
 
 .decision-review-stats-total,
+.decision-review-stats-usage-total,
 .decision-review-stats-list dd {
   flex: none;
   margin: 0;
   text-align: end;
   font-variant-numeric: tabular-nums;
+}
+
+.decision-review-stats-section {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--decision-review-stats-border);
+}
+
+.decision-review-stats-subheader {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-weight: 600;
+}
+
+.decision-review-stats-section .decision-review-stats-list {
+  margin-top: 5px;
 }
 
 /* Companion pending-approval card portaled directly above the host approval card inside [data-composer-seat]. */

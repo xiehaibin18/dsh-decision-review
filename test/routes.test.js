@@ -162,6 +162,7 @@ describe('Connection routes', () => {
     const payload = await (await call('stats', new Request(`${BASE}/stats?session=session-abc`))).json()
     expect(payload.reviewed).toBe(0)
     expect(payload.passRate).toBe(null)
+    expect(payload.usage).toBe(null)
   })
 
   describe('smoke test', () => {
