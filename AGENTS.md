@@ -37,4 +37,4 @@ Use isolated worktrees on `codex/` branches with independent `node_modules`; sha
 
 Keep secrets out of tracked files. Automated checks use synthetic data and temporary profiles. Classify dependencies by runtime and verify installed bytes; preserve shared React and package closure.
 
-Use focused, imperative English commits. PRs describe behavior, validation, and applicable UI evidence. Abstractions, retries, and compatibility paths need current consumers or observed failures. Record durable decisions in existing docs; avoid duplicating policies or adding approval gates.
+Use focused, imperative English commits. PRs describe behavior, validation, and applicable UI evidence. Bump `package.json` version for packaged changes: minor (`0.x.0`) for major feature iterations and patch (`0.1.x`) for small changes or fixes. Abstractions, retries, and compatibility paths need current consumers or observed failures. Record durable decisions in existing docs; avoid duplicating policies or adding approval gates.
