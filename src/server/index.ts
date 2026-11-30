@@ -10,6 +10,7 @@ import type { Session } from '@deepseek-ai/dsh-session'
 import type { PreToolDecision } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import { createDecisionDiagnostics, decisionsClassifyRisk } from './decisions-engine.js'
+import { isRecord } from './json.js'
 import { buildPendingReview, createPendingReviewStore } from './pending-store.js'
 import { AUTO_PRESENTATION, askUser, denied, failed, settingsInvalidDecision } from './review-outcome.js'
 import { guarded, reviewRoutes } from './routes.js'
@@ -29,8 +30,9 @@ export const name = 'decision-review'
 export const inject = ['approval', 'llm', 'permissionPresets', 'sessions', 'tools', 'workingDirectory']
 
 const AUTO_PRESET = 'auto'
-// FiberState.ACTIVE in the host's Cordis runtime. Profile bundles cannot import it.
+// FiberState.ACTIVE and Context.root in the host's Cordis runtime. Profile bundles cannot import @deepseek-ai/cordis.
 const CORDIS_FIBER_ACTIVE = 2
+const CORDIS_ROOT = Symbol.for('cordis.root')
 const RUN_CODE_NAME = 'run_code'
 /** Structurally side-effect-free tools: never reviewed, always delegated. */
 const READ_ONLY_TOOLS = new Set(['read', 'read_image', 'grep', 'glob', 'skill'])
@@ -56,6 +58,13 @@ function isAborted(signal: AbortSignal): boolean {
 function isUnchosenMainSession(session: Session, source: SessionStartSource): boolean {
   const { origin, parentSession, isSeeded } = session.header
   return source === 'startup' && origin !== 'subagent' && parentSession === undefined && !isSeeded && session.seq === 0
+}
+
+/** Read the Cordis root fiber state across both 0.2.2-rc.* (`ctx.root`) and 0.2.3-alpha.* (`ctx[Symbol.for('cordis.root')]`). */
+function cordisRootFiberState(ctx: Context): number | undefined {
+  const symbolRoot: unknown = Reflect.get(ctx, CORDIS_ROOT)
+  const root = isRecord(symbolRoot) ? symbolRoot : ctx.root
+  return isRecord(root) && isRecord(root.fiber) && typeof root.fiber.state === 'number' ? root.fiber.state : undefined
 }
 
 export function apply(ctx: Context): void {
@@ -274,7 +283,7 @@ export function apply(ctx: Context): void {
       accepting = false
       try {
         // Root unload begins before child cleanup; only live plugin removal changes Session policy.
-        if (ctx.root.fiber.state === CORDIS_FIBER_ACTIVE) {
+        if (cordisRootFiberState(ctx) === CORDIS_FIBER_ACTIVE) {
           for (const session of ctx.sessions.list()) {
             if (permissionPresets.current(session) !== AUTO_PRESET) continue
             permissionPresets.set(session, 'danger-full-access')

@@ -1,6 +1,6 @@
 {
   "name": "@local/decision-review",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "description": "Per-tool-call Auto review with a pluggable engine: OpenAI Decisions API (typed predicates + deterministic composition) or the official session-model mirror review.",
@@ -26,7 +26,7 @@
   "engines": {
     "node": ">=24.9.0",
     "bun": ">=1.4.4-canary.1",
-    "dsh": "0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.5 || 0.2.3-alpha.2"
+    "dsh": "0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.5 || 0.2.3-alpha.2 || 0.2.3-alpha.3"
   },
   "devDependencies": {
     "@deepseek-ai/cordis": "4.1.0",

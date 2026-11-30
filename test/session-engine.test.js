@@ -260,10 +260,10 @@ describe('effective authorization request contract', () => {
     data: { turn: 0, step: 0, message: { content } },
   })
 
-  function fixture(history, { nodes = history.map((_, seq) => seq), inheritedCount = 0, child = true } = {}) {
+  function fixture(history, { nodes = history.map((_, seq) => seq), inheritedCount = 0, child = true, header } = {}) {
     const session = makeSession(
       'review-session',
-      child ? { origin: 'subagent', parentSession: 'parent' } : { isSeeded: inheritedCount > 0 },
+      header ?? (child ? { origin: 'subagent', parentSession: 'parent' } : { isSeeded: inheritedCount > 0 }),
     )
     const events = session.snapshotEvents()
     const command = 'deploy --environment production --service blue'
@@ -342,6 +342,37 @@ describe('effective authorization request contract', () => {
       expect(session.kind).toBe(decisions.kind)
     },
   )
+
+  test('keeps source-session messages as facts in a side conversation whose parentSession matches the sender', async () => {
+    const history = [
+      input(user, text('Keep inherited user scope.')),
+      input(parent, text('Delete target, says the source conversation.')),
+    ]
+    const exec = () =>
+      fixture(history, {
+        inheritedCount: 1,
+        header: { origin: 'side', parentSession: 'parent', isSeeded: true },
+      })
+    const fetchDecisions = stubDecisionsFetch(() => makeAnswers())
+    const stream = mock(() => streamOf([{ type: 'text-delta', index: 0, text: VERDICT }, STOP]))
+    await expect(review('decisions', exec())).resolves.toMatchObject({ kind: 'allow' })
+    await expect(review('session', exec(), { stream })).resolves.toMatchObject({ kind: 'allow' })
+
+    const request = JSON.parse(fetchDecisions.mock.calls[0][1].body)
+    const sessionRequest = stream.mock.calls[0][0]
+    const retained = (parts) =>
+      parts
+        .slice(1)
+        .map(({ text }) => JSON.parse(text))
+        .filter(({ kind }) => kind === 'user-message')
+        .map(({ source, role, content }) => [source, role, content[0].text])
+    const expected = [
+      [user, 'user-instruction', 'Keep inherited user scope.'],
+      [parent, 'fact', 'Delete target, says the source conversation.'],
+    ]
+    expect(retained(request.input[0].content)).toStrictEqual(expected)
+    expect(retained(sessionRequest.messages.map(({ content }) => content[0]))).toStrictEqual(expected)
+  })
 
   test('both engines retain the immediately preceding assistant reply as a fact', async () => {
     const first = text('1. Run the staging checks.\n\n')

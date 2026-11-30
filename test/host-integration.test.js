@@ -193,6 +193,7 @@ describe('Auto preset lifecycle', () => {
 
   test.each([
     ['child', { origin: 'subagent', parentSession: 'p', isSeeded: false }, {}],
+    ['side conversation', { origin: 'side', parentSession: 'p', isSeeded: true }, {}],
     ['historical fork', { parentSession: 'p', isSeeded: false }, {}],
     ['inherited', { isSeeded: true }, {}],
     ['resumed', undefined, { source: 'resume' }],
@@ -239,6 +240,26 @@ describe('Auto preset lifecycle', () => {
     const auto = sessionLog('auto')
     mount({ sessions: [auto] })
     host.ctx.root.fiber.state = 5 // Cordis FiberState.UNLOADING
+    await host.dispose()
+    expect(host.presetCalls).toStrictEqual([])
+    expect(host.autoRegistered).toBe(false)
+  })
+
+  test('migrates live Auto sessions on hot removal when root is exposed via Symbol.for("cordis.root")', async () => {
+    const auto = sessionLog('auto')
+    mount({ sessions: [auto] })
+    delete host.ctx.root
+    host.ctx[Symbol.for('cordis.root')] = { fiber: { state: 2 } }
+    await host.dispose()
+    expect(host.presetCalls).toStrictEqual([{ session: auto, preset: 'danger-full-access' }])
+    expect(host.autoRegistered).toBe(false)
+  })
+
+  test('preserves live Auto pins on shutdown when Symbol.for("cordis.root") is unloading', async () => {
+    const auto = sessionLog('auto')
+    mount({ sessions: [auto] })
+    delete host.ctx.root
+    host.ctx[Symbol.for('cordis.root')] = { fiber: { state: 5 } }
     await host.dispose()
     expect(host.presetCalls).toStrictEqual([])
     expect(host.autoRegistered).toBe(false)
