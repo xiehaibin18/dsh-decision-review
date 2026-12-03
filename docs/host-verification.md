@@ -15,7 +15,9 @@ The installed-host check covers installation, activation, authenticated HTTP rou
 
 ## Release reference
 
-The package declares support for DSH `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, and `0.2.2-rc.5`, and still builds against the `rc.1` TypeScript declarations, including Cordis `4.1.0`. The previous tarball layout was verified on the installed `rc.1` host at build commit `c59d10a`. The standalone directory and its matching tarball were previously verified on `rc.2` at build commit `a6b1b85`. [Official rc.1 release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.1)
+Starting with `0.2.0`, the package declares support for DSH `>=0.2.3-alpha.3` (`engines.node`: `^24.22.3 || >=26.13.1`), builds against the `dsh-v0.2.3-alpha.3` TypeScript declarations (including Cordis `4.2.0-alpha.2` and React 19), and drops compatibility with `0.2.2-rc.*` and older prereleases. [Official 0.2.3-alpha.3 release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.3)
+
+Historical `0.1.x` verification records (before dropping `0.2.2-rc.*` compatibility): the previous tarball layout was verified on the installed `rc.1` host at build commit `c59d10a`, and the standalone directory and matching tarball were verified on `rc.2` at build commit `a6b1b85`. [Official rc.1 release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.1)
 
 On the installed macOS `rc.3` host (Web boot build `6b729fe`), the previous manifest was rejected before installation. The [official rc.2 to rc.3 tag comparison](https://github.com/deepseek-ai/deepseek-harness/compare/dsh-v0.2.2-rc.2...dsh-v0.2.2-rc.3) leaves the plugin-facing loader, shared React table, config and composer slots, Auto preset, agent/session and approval hooks, and Connection route registration source unchanged. The package adds the exact `rc.3` version to its manifest; no exemption or runtime code change is required. See the [rc.3 evidence](evidence/dsh-rc3-compat.md) for installation and browser results and their limits.
 

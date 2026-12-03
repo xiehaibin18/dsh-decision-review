@@ -82,7 +82,7 @@ JUnit 位于 `artifacts/test/junit.xml`，文本覆盖率输出到日志，LCOV 
 
 ```sh
 bun run verify:host --dsh /usr/local/bin/dsh dist
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.1.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.2.0.tgz
 ```
 
 CI 不安装或启动真实 DSH，也不声称完成宿主验收。该入口的隔离及范围见[宿主验收说明](host-verification.md)。禁止用真实模型、真实用户 profile 或运行中宿主代替测试 fixtures。
@@ -91,7 +91,7 @@ CI 不安装或启动真实 DSH，也不声称完成宿主验收。该入口的�
 
 工作流响应 pull request、main push 和手动触发，权限只有 `contents: read`，不发布或部署。Ubuntu 24.04 x64 上使用固定 npm 分发 `bun@1.4.3-canary.20261021.1`，每次核对完整 revision，不使用 `latest` 或 `canary` 浮动标签。官方 npm 元数据已确认对应 Linux x64 平台包存在，远端 CI 执行负责验证其实际功能。
 
-工程检查作业在 Node 24.21.0 上执行格式、类型、lint、构建和原生测试。安装包作业覆盖 Node 最低支持版本 24.9.0 和此前验收过的宿主版本 24.21.0。两个版本用于检出生产运行时差异；没有扩张为多操作系统与多 Node 大矩阵。本机 macOS arm64 验证提供另一平台的开发工具证据，不等同于所有平台支持。
+工程检查作业在 Node 24.22.3 上执行格式、类型、lint、构建和原生测试。安装包作业覆盖 Node 最低支持版本 24.22.3 和 26.13.1。两个版本用于检出生产运行时差异；没有扩张为多操作系统与多 Node 大矩阵。本机 macOS arm64 验证提供另一平台的开发工具证据，不等同于所有平台支持。
 
 仅缓存 Bun 下载依赖，键包含系统、架构、revision 和锁文件 hash；缓存命中后仍执行 frozen install 与工具链检查。工具链和 `node_modules` 不从缓存恢复。Actions 固定提交 SHA，checkout 不保存推送凭据。JUnit、覆盖率和安装包证据通过 `always()` 上传，保留 14 天；失败不自动重试。
 

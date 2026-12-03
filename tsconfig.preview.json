@@ -7,5 +7,6 @@
     "preserveSymlinks": true,
     "allowArbitraryExtensions": true
   },
-  "include": ["preview/**/*.ts", "preview/**/*.tsx", "src/client/**/*.d.ts"]
+  "include": ["preview/**/*.ts", "preview/**/*.tsx", "src/client/**/*.d.ts"],
+  "exclude": ["src/client/upstream-cordis-loader.d.ts"]
 }

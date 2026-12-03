@@ -57,7 +57,7 @@ export function makeHost(options = {}) {
     workingDirectory: { ensure: async () => '/work' },
     llm: { stream: (streamOptions) => options.stream(streamOptions) },
     sessions: { list: () => options.sessions ?? [] },
-    root: { fiber: { state: 2 } },
+    [Symbol.for('cordis.root')]: { fiber: { state: 2 } },
     effect,
     on(event, listener, { prepend = false } = {}) {
       const handlers = listeners.get(event) ?? []

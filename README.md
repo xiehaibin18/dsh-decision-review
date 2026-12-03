@@ -85,17 +85,17 @@ The bundle also observes the `approval/request` waterfall without answering, app
 
 ## Host integration requirement
 
-The plugin builds against the `dsh-v0.2.2-rc.1` host types. The host's Auto preset uses full access with `ask`; a delegated child may retain `never`.
+The plugin builds against the `dsh-v0.2.3-alpha.3` host types (Cordis `4.2.0-alpha.2`, React 19) and requires DSH `>=0.2.3-alpha.3`. The host's Auto preset uses full access with `ask`; a delegated child may retain `never`.
 
-In unpatched rc.1, rc.3, and rc.5 hosts, `permissionPresets.set()` appends no event when the selected preset and its permission values already match the effective defaults. For example, setup can explicitly select `workspace-write` on an otherwise empty new main session and still leave `session.seq === 0`. The plugin cannot distinguish this unrecorded same-value selection from no selection, so the session can subsequently default to Auto. This is a documented host-contract limitation; this plugin delivery does not modify the host or work around it.
+In unpatched hosts, `permissionPresets.set()` appends no event when the selected preset and its permission values already match the effective defaults. For example, setup can explicitly select `workspace-write` on an otherwise empty new main session and still leave `session.seq === 0`. The plugin cannot distinguish this unrecorded same-value selection from no selection, so the session can subsequently default to Auto. This is a documented host-contract limitation; this plugin delivery does not modify the host or work around it.
 
-The plugin supplies localized presentation metadata as the optional second argument to `permissionPresets.registerAuto(admit, { description, confirmationDescription })`. The companion host change exposes this metadata in the permission catalog and uses it in both Auto pickers. The confirmation explains that Decisions sends review input to a separately configured endpoint/model, while Session uses the session route. The official reviewer retains its existing description when it supplies no metadata.
+The plugin supplies localized presentation metadata as the optional second argument to `permissionPresets.registerAuto(admit, { description, confirmationDescription })`. A companion host change exposes this metadata in the permission catalog and uses it in both Auto pickers. The confirmation explains that Decisions sends review input to a separately configured endpoint/model, while Session uses the session route. The official reviewer retains its existing description when it supplies no metadata.
 
-Unpatched rc.1, rc.3, and rc.5 hosts ignore the extra argument and still display their built-in same-model confirmation; updating the plugin alone cannot correct that host-owned dialog. Host support is outside this plugin delivery, so the metadata must not be treated as a correction to the confirmation text in an unpatched installation.
+Unpatched hosts ignore the extra argument and still display their built-in same-model confirmation; updating the plugin alone cannot correct that host-owned dialog. Host support is outside this plugin delivery, so the metadata must not be treated as a correction to the confirmation text in an unpatched installation.
 
 ## Development and packaging
 
-The plugin builds from strict TypeScript with separate server, React client, and shared API contracts. `bun run build` creates a self-contained package in `dist/`, including its own `package.json`, Node ESM, a DSH ModuleLoader client, locales, icon and bundle patch. The installed package needs DSH `0.2.2-rc.1`, `0.2.2-rc.2`, `0.2.2-rc.3`, or `0.2.2-rc.5` and Node `>=24.9.0`. It has no runtime npm dependencies or install scripts.
+The plugin builds from strict TypeScript with separate server, React client, and shared API contracts. `bun run build` creates a self-contained package in `dist/`, including its own `package.json`, Node ESM, a DSH ModuleLoader client, locales, icon and bundle patch. The installed package requires DSH `>=0.2.3-alpha.3` and Node `^24.22.3 || >=26.13.1`. It has no runtime npm dependencies or install scripts.
 
 Build and install the directory into your chosen profile:
 
@@ -104,7 +104,7 @@ bun run build
 dsh plugin --profile YOUR_PROFILE add ./dist --offline --ignore-scripts
 ```
 
-You can also copy `dist/` to a stable location and install it from there without the source checkout or Bun. Keep that directory in place after installation because DSH links local directories. For a portable single file, `bun run pack` archives the same package as `artifacts/local-decision-review-0.1.0.tgz`, which DSH accepts in place of `./dist`.
+You can also copy `dist/` to a stable location and install it from there without the source checkout or Bun. Keep that directory in place after installation because DSH links local directories. For a portable single file, `bun run pack` archives the same package as `artifacts/local-decision-review-0.2.0.tgz`, which DSH accepts in place of `./dist`.
 
 Development requires Bun `>=1.4.4-canary.1` for native formatting, type checking, lint and `bun:test`. CI pins the baseline npm distribution `bun@1.4.3-canary.20261021.1` (binary `1.4.4-canary.1+963452075`) for reproducibility, while local workflows accept any newer Bun version that meets the minimum. See the [development guide](https://github.com/xiehaibin18/dsh-decision-review/blob/main/docs/development.md) for isolated toolchain setup, source/output boundaries, commands, and local installation.
 
@@ -114,7 +114,7 @@ bun run check
 bun run pack
 bun run verify:package
 bun run verify:host dist
-bun run verify:host artifacts/local-decision-review-0.1.0.tgz
+bun run verify:host artifacts/local-decision-review-0.2.0.tgz
 ```
 
 `verify:package` builds from two clean source copies and compares tarball bytes. It installs both a detached copy of `dist/` and the tarball offline with empty package caches, verifies that they install identical files, and probes both in isolated Node processes. It also reruns the native Bun regressions against the installed package bytes.
@@ -133,6 +133,6 @@ The pinned Bun supports state-preserving TSX Fast Refresh and CSS updates. HTML 
 
 ## Testing
 
-[Testing and CI](https://github.com/xiehaibin18/dsh-decision-review/blob/main/docs/testing.md) documents coverage migration, isolation, fake timers, seed reproduction, JUnit/LCOV reports and the production Node checks. GitHub Actions runs the pinned toolchain on pull requests and main, including package verification on Node 24.9.0 and 24.21.0.
+[Testing and CI](https://github.com/xiehaibin18/dsh-decision-review/blob/main/docs/testing.md) documents coverage migration, isolation, fake timers, seed reproduction, JUnit/LCOV reports and the production Node checks. GitHub Actions runs the pinned toolchain on pull requests and main, including package verification on Node 24.22.3 and 26.13.1.
 
 The suite covers the compose rules (including the hard refusal), Decisions response validation, settings normalization and the paused-review behaviour for invalid stored settings, the session engine against the host stream protocol, the Connection routes, the approval flow with the review trail, a host-integration double for `apply()`, and the Web UI panel through real React and jsdom. It uses doubles for the host, so it does not replace a live check of an installed host. The additional DOM test executes the built classic script with real React, the actual config/save/test handlers, a temporary synthetic profile, and simulated Decisions responses. The separate installed-host verifier uses the real DSH loader and authenticated HTTP stack, including its resolved locale/icon metadata and client artifact URL. It does not mount the actual DSH browser UI. Neither test uses a real user profile or an external model. See the [host verification scope](https://github.com/xiehaibin18/dsh-decision-review/blob/main/docs/host-verification.md). Tests use synthetic fixtures only. Offline policy and projection checks verify the inputs and deterministic routing; they do not establish a model misjudgment rate or prove real-model authorization behavior.

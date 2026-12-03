@@ -60,10 +60,9 @@ function isUnchosenMainSession(session: Session, source: SessionStartSource): bo
   return source === 'startup' && origin !== 'subagent' && parentSession === undefined && !isSeeded && session.seq === 0
 }
 
-/** Read the Cordis root fiber state across both 0.2.2-rc.* (`ctx.root`) and 0.2.3-alpha.* (`ctx[Symbol.for('cordis.root')]`). */
+/** Read the Cordis 4.2+ root fiber state via `Symbol.for('cordis.root')` (`Context.root`). */
 function cordisRootFiberState(ctx: Context): number | undefined {
-  const symbolRoot: unknown = Reflect.get(ctx, CORDIS_ROOT)
-  const root = isRecord(symbolRoot) ? symbolRoot : ctx.root
+  const root: unknown = Reflect.get(ctx, CORDIS_ROOT)
   return isRecord(root) && isRecord(root.fiber) && typeof root.fiber.state === 'number' ? root.fiber.state : undefined
 }
 

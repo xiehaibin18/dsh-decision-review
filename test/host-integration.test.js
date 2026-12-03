@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { evaluatePluginCompatibility } from '@deepseek-ai/dsh-app-boot'
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import { apply } from '../dist/index.js'
 import {
@@ -236,30 +237,20 @@ describe('Auto preset lifecycle', () => {
     expect(host.routes.size).toBe(0)
   })
 
-  test('preserves live Auto pins while the root is unloading', async () => {
+  test('preserves live Auto pins while the Cordis root is unloading', async () => {
     const auto = sessionLog('auto')
     mount({ sessions: [auto] })
-    host.ctx.root.fiber.state = 5 // Cordis FiberState.UNLOADING
+    host.ctx[Symbol.for('cordis.root')].fiber.state = 5 // Cordis FiberState.UNLOADING
     await host.dispose()
     expect(host.presetCalls).toStrictEqual([])
     expect(host.autoRegistered).toBe(false)
   })
 
-  test('migrates live Auto sessions on hot removal when root is exposed via Symbol.for("cordis.root")', async () => {
+  test('ignores legacy ctx.root when Symbol.for("cordis.root") is absent', async () => {
     const auto = sessionLog('auto')
     mount({ sessions: [auto] })
-    delete host.ctx.root
-    host.ctx[Symbol.for('cordis.root')] = { fiber: { state: 2 } }
-    await host.dispose()
-    expect(host.presetCalls).toStrictEqual([{ session: auto, preset: 'danger-full-access' }])
-    expect(host.autoRegistered).toBe(false)
-  })
-
-  test('preserves live Auto pins on shutdown when Symbol.for("cordis.root") is unloading', async () => {
-    const auto = sessionLog('auto')
-    mount({ sessions: [auto] })
-    delete host.ctx.root
-    host.ctx[Symbol.for('cordis.root')] = { fiber: { state: 5 } }
+    delete host.ctx[Symbol.for('cordis.root')]
+    host.ctx.root = { fiber: { state: 2 } }
     await host.dispose()
     expect(host.presetCalls).toStrictEqual([])
     expect(host.autoRegistered).toBe(false)
@@ -297,4 +288,29 @@ describe('Auto preset lifecycle', () => {
     expect(fetchDecisions).toHaveBeenCalledTimes(1)
     expect(downstream).not.toHaveBeenCalled()
   }, 2000)
+})
+
+describe('DSH runtime compatibility manifest', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../dist/package.json', import.meta.url), 'utf8'))
+
+  test('declares DSH >=0.2.3-alpha.3 and matching Node engines', () => {
+    expect(manifest.engines.dsh).toBe('>=0.2.3-alpha.3')
+    expect(manifest.engines.node).toBe('^24.22.3 || >=26.13.1')
+  })
+
+  test.each(['0.2.2-rc.1', '0.2.2-rc.5', '0.2.3-alpha.1', '0.2.3-alpha.2'])(
+    'rejects unsupported older DSH runtime %s',
+    (runtimeVersion) => {
+      const issue = evaluatePluginCompatibility(manifest, {}, runtimeVersion)
+      expect(issue).toBeDefined()
+      expect(issue.requirements).toStrictEqual({ 'engines.dsh': '>=0.2.3-alpha.3' })
+    },
+  )
+
+  test.each(['0.2.3-alpha.3', '0.2.3-alpha.4', '0.2.3-rc.1', '0.2.3', '0.2.4-alpha.1', '0.3.0'])(
+    'accepts supported DSH runtime %s',
+    (runtimeVersion) => {
+      expect(evaluatePluginCompatibility(manifest, {}, runtimeVersion)).toBeUndefined()
+    },
+  )
 })

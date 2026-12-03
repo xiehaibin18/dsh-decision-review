@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-toolchain
         with:
-          node-version: '24.21.0'
+          node-version: '24.22.3'
       - run: bun run fmt:check
       - run: bun run typecheck
       - run: bun run lint
@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['24.9.0', '24.21.0']
+        node: ['24.22.3', '26.13.1']
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:

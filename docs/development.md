@@ -1,6 +1,6 @@
 # 开发与安装
 
-工程使用 Bun `>=1.4.4-canary.1` 构建；安装后的插件由 DSH 的 Node 宿主运行。当前支持 DSH `0.2.2-rc.1`、`0.2.2-rc.2`、`0.2.2-rc.3` 和 `0.2.2-rc.5`，要求 Node `>=24.9.0`，客户端使用宿主的 React 18 共享实例。开发依赖仍使用 `rc.1` 的类型声明。
+工程使用 Bun `>=1.4.4-canary.1` 构建；安装后的插件由 DSH 的 Node 宿主运行。当前仅支持 DSH `>=0.2.3-alpha.3`（不再兼容 `0.2.2-rc.*` 与更旧的 alpha），要求 Node `^24.22.3 || >=26.13.1`，客户端使用宿主的 React 19 共享实例。开发依赖使用 `0.2.3-alpha.3`（含 Cordis `4.2.0-alpha.2`）的类型声明。
 
 ## 工具链要求
 
@@ -34,7 +34,7 @@ bun install --frozen-lockfile
 | `dist/` | 可直接安装的目录，包含独立的 `package.json`、Node ESM、浏览器 classic script、运行资源及说明，不提交 |
 | `artifacts/` | `dist/` 打成的 tarball 和本地验收证据，不提交 |
 
-服务器和客户端分别进行严格类型检查，构建与打包脚本使用 Node API；独立预览服务使用 Bun API，单独进行严格类型检查。宿主类型来自固定版本的官方 npm 包；其声明引用的一些可选依赖也作为开发依赖显式安装。Bun 使用 hoisted 布局，TypeScript 保留包的符号链接解析路径，以便这些声明找到依赖。没有关闭第三方声明检查，也没有把宿主服务替换为自造类型。客户端额外声明了上游类型文件引用的 KaTeX CSS 副作用资源。
+服务器和客户端分别进行严格类型检查，构建与打包脚本使用 Node API；独立预览服务使用 Bun API，单独进行严格类型检查。宿主类型来自固定版本的官方 npm 包；其声明引用的一些可选依赖也作为开发依赖显式安装。Bun 使用 hoisted 布局，TypeScript 保留包的符号链接解析路径，以便这些声明找到依赖。没有关闭第三方声明检查，也没有把宿主服务替换为自造类型。客户端额外声明了上游类型文件引用的 KaTeX CSS 副作用资源，以及仅供客户端类型检查使用的极简 `@deepseek-ai/cordis-plugin-loader` 节点类型垫片（避免向浏览器源码开放完整 `@types/node` 全局类型）。
 
 开发依赖 [dsh-plugin-dev](https://github.com/xiehaibin18/dsh-plugin-dev) 提供 Bun 预览服务器、语言和主题控件，以及构建后的运行时导入检查。`package.json` 使用完整 GitHub 提交 SHA 固定源码版本。更新时同步提交 `bun.lock`，并按安装包验收验证生产产物。
 
@@ -83,7 +83,7 @@ bun run pack
 bun run verify:package
 bun run verify:package --keep
 bun run verify:host --dsh /usr/local/bin/dsh dist
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.1.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.2.0.tgz
 ```
 
 `verify:package` 从当前 Git 源文件及尚未提交的新增源文件创建两个独立临时副本，不复制忽略的依赖、产物或配置文件；分别冻结安装、严格检查、构建并打包，比较 tarball SHA-256。它会把 `dist/` 复制到源码树之外，分别在空缓存目录中离线安装目录和 tarball，核对两者安装出的文件逐字节一致，并用隔离 Node 子进程分别验证导出、资源和关键生产行为。Bun 针对已安装产物重跑同一套回归。真实 React DOM 测试使用的 React/jsdom 仅为测试工具依赖，不进入生产消费目录。
@@ -105,7 +105,7 @@ DSH 会链接安装目录。可以把整个 `dist/` 复制到固定位置再安�
 
 ```sh
 bun run pack
-dsh plugin --profile YOUR_PROFILE add ./artifacts/local-decision-review-0.1.0.tgz --offline --ignore-scripts
+dsh plugin --profile YOUR_PROFILE add ./artifacts/local-decision-review-0.2.0.tgz --offline --ignore-scripts
 ```
 
 安装只需要完整的 `dist/` 或 tarball 与支持版本的 DSH。构建工具、源码和开发依赖不进入交付包。启用本插件时，官方 auto-review 插件应保持禁用；两者使用同一个 Auto 集成槽位。
@@ -122,4 +122,4 @@ dsh plugin --profile YOUR_PROFILE add ./artifacts/local-decision-review-0.1.0.tg
 
 配置面板和规则编辑器使用 [shadcn/ui Base UI 的接入方案](ui-style-evaluation.md#当前接入决策)。`build` 与 `dev` 都用冻结的 Tailwind CLI 从 `src/client/ui/control-styles.css` 编译同一个忽略提交的 `control-styles.generated.css`；开发服务另起一个随服务退出的 CSS watcher。Tailwind 扫描只包含同目录控件 TSX；布局和宿主颜色变量仍由插件作用域 CSS 管理。
 
-升级 registry 组件时，先在临时目录取出固定上游源码，再逐个合并所需改动；`components.json` 记录 Base Nova、前缀及本地路径。保留 React 18 的引用转发、表单语义和本地 Portal。构建和隔离 Node 探针检查最终 CSS 的每个选择器：选择器列表中的每一项必须从 `dr:` 工具类或 `decision-review-` 类开始。只允许项目当前使用的分组规则和有父级作用域的嵌套修饰，拒绝全局选择器、越出插件范围的同级选择器、Preflight 和未加前缀的内部变量。与浏览器 bundle 一同分发的第三方许可记录在 `assets/LICENSE.client`。
+升级 registry 组件时，先在临时目录取出固定上游源码，再逐个合并所需改动；`components.json` 记录 Base Nova、前缀及本地路径。保留引用转发、表单语义和本地 Portal。构建和隔离 Node 探针检查最终 CSS 的每个选择器：选择器列表中的每一项必须从 `dr:` 工具类或 `decision-review-` 类开始。只允许项目当前使用的分组规则和有父级作用域的嵌套修饰，拒绝全局选择器、越出插件范围的同级选择器、Preflight 和未加前缀的内部变量。与浏览器 bundle 一同分发的第三方许可记录在 `assets/LICENSE.client`。
