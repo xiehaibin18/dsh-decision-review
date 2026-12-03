@@ -1,18 +1,26 @@
 /** @jsxRuntime classic */
-import { Popover as PopoverPrimitive } from '@base-ui/react/popover'
+import {
+  Popover as PopoverPrimitive,
+  PopoverContent as PopoverContentPrimitive,
+  PopoverTitle as PopoverTitlePrimitive,
+  PopoverTrigger as PopoverTriggerPrimitive,
+} from '@ui-sdk/react/popover'
 import * as React from 'react'
 import { cn } from './utils.js'
 
-export const Popover = PopoverPrimitive.Root
+export const Popover = PopoverPrimitive
 
-export function PopoverTrigger(props: PopoverPrimitive.Trigger.Props) {
-  return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
+type PopoverTriggerProps = Omit<React.ComponentProps<typeof PopoverTriggerPrimitive>, 'className'> & {
+  className?: string
 }
 
-type PopoverContentProps = PopoverPrimitive.Popup.Props &
-  Pick<PopoverPrimitive.Positioner.Props, 'align' | 'side' | 'sideOffset'> & {
-    container: HTMLElement | null
-  }
+export function PopoverTrigger({ className, ...props }: PopoverTriggerProps) {
+  return <PopoverTriggerPrimitive {...props} className={className} />
+}
+
+type PopoverContentProps = Omit<React.ComponentProps<typeof PopoverContentPrimitive>, 'className'> & {
+  className?: string
+}
 
 export function PopoverContent({
   className,
@@ -23,30 +31,22 @@ export function PopoverContent({
   ...props
 }: PopoverContentProps) {
   return (
-    <PopoverPrimitive.Portal container={container}>
-      <PopoverPrimitive.Positioner
-        align={align}
-        side={side}
-        sideOffset={sideOffset}
-        collisionPadding={8}
-        className="decision-review-popover-positioner dr:isolate"
-      >
-        <PopoverPrimitive.Popup
-          data-slot="popover-content"
-          className={cn('decision-review-popover', className)}
-          {...props}
-        />
-      </PopoverPrimitive.Positioner>
-    </PopoverPrimitive.Portal>
-  )
-}
-
-export function PopoverTitle({ className, ...props }: PopoverPrimitive.Title.Props) {
-  return (
-    <PopoverPrimitive.Title
-      data-slot="popover-title"
-      className={cn('decision-review-popover-title', className)}
+    <PopoverContentPrimitive
+      align={align}
+      side={side}
+      sideOffset={sideOffset}
+      collisionPadding={8}
+      container={container}
+      className={cn('decision-review-popover dr:isolate', className)}
       {...props}
     />
   )
+}
+
+type PopoverTitleProps = Omit<React.ComponentProps<typeof PopoverTitlePrimitive>, 'className'> & {
+  className?: string
+}
+
+export function PopoverTitle({ className, ...props }: PopoverTitleProps) {
+  return <PopoverTitlePrimitive className={cn('decision-review-popover-title', className)} {...props} />
 }

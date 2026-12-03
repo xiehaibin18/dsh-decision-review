@@ -32,9 +32,22 @@ export function createClient(fetch) {
   let disposeLocale
   const unregisterLocale = mock()
 
-  window.fetch = fetch
-  // The host route adapter constructs Bun Requests from the browser-side fetch options.
-  window.AbortController = globalThis.AbortController
+  window.fetch = (input, init) => {
+    if (!init?.signal) return fetch(input, init)
+    // Bridge jsdom's realm AbortSignal to a Bun AbortSignal so Request/fetch spies accept it
+    // without breaking jsdom's EventTarget.addEventListener({ signal }) realm check.
+    const bridged = new globalThis.AbortController()
+    const source = init.signal
+    if (source.aborted) bridged.abort(source.reason)
+    else source.addEventListener('abort', () => bridged.abort(source.reason), { once: true })
+    return fetch(input, { ...init, signal: bridged.signal })
+  }
+  if (typeof window.performance?.getEntriesByType !== 'function') {
+    window.performance.getEntriesByType = () => []
+  }
+  if (typeof window.Element?.prototype?.getAnimations !== 'function') {
+    window.Element.prototype.getAnimations = () => []
+  }
   // jsdom implements intervals with its own rescheduling. Use Bun's clock for the pill instead.
   window.setInterval = (...args) => globalThis.setInterval(...args)
   window.clearInterval = (id) => globalThis.clearInterval(id)
@@ -127,11 +140,11 @@ export function createClient(fetch) {
     },
     async choose(control, label) {
       await act(async () => control.click())
-      const option = [...container.querySelectorAll('[role="option"]')].find((node) => node.textContent === label)
+      const option = [...window.document.querySelectorAll('[role="option"]')].find((node) => node.textContent === label)
       expect(option, `Missing option: ${label}`).toBeDefined()
       await act(async () => {
         option.click()
-        // jsdom runs Base UI's focus and layout work on the next visual frame.
+        // jsdom runs @ui-sdk/react's focus and layout work on the next visual frame.
         await new Promise((resolve) => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve)))
       })
       expect(control.getAttribute('aria-expanded')).toBe('false')

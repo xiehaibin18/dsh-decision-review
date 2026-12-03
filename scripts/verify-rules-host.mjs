@@ -53,12 +53,12 @@ async function capturePopup(name) {
   const metrics = await view.evaluate(`(() => {
     const panel = document.querySelector('.decision-review-panel');
     const trigger = panel.querySelector('[role=combobox][aria-expanded=true]');
-    const popup = panel.querySelector('.decision-review-overlays [data-slot=select-content]');
+    const popup = panel.querySelector('[data-slot=select-content]');
     const target = popup.querySelector('[role=option]');
     const rect = target.getBoundingClientRect();
     const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
     return { panelPortal: popup.closest('.decision-review-panel') === panel, clickable: target.contains(hit),
-      inputFill: getComputedStyle(panel.querySelector('textarea')).backgroundColor, popupFill: getComputedStyle(popup).backgroundColor,
+      inputFill: getComputedStyle(panel.querySelector('textarea[data-slot=textarea]')).backgroundColor, popupFill: getComputedStyle(popup).backgroundColor,
       width: innerWidth, label: document.querySelector('label[for="'+CSS.escape(trigger.id)+'"]').textContent };
   })()`)
   assert.equal(metrics.panelPortal, true)
@@ -73,16 +73,16 @@ async function capture(name) {
   await view.scrollTo('.decision-review-rules')
   const metrics = await view.evaluate(`(() => {
     const editor = document.querySelector('.decision-review-rules');
-    const control = editor.querySelector('textarea');
+    const control = editor.querySelector('textarea[data-slot=textarea]');
     const rect = editor.getBoundingClientRect();
     return {width:innerWidth,scrollWidth:document.documentElement.scrollWidth,editor:{x:rect.x,width:rect.width,right:rect.right},dark:document.body.hasAttribute('data-ds-dark-theme'),inputFill:getComputedStyle(control).backgroundColor,inputColor:getComputedStyle(control).color};
   })()`)
   assert.equal(metrics.scrollWidth, metrics.width)
   assert.ok(metrics.editor.x >= 0 && metrics.editor.right <= metrics.width)
   assert.ok(metrics.editor.width >= 250, 'Rule editor is obstructed by host chrome')
-  await view.scrollTo('textarea')
+  await view.scrollTo('textarea[data-slot=textarea]')
   await until(`(() => {
-    const control = document.querySelector('textarea');
+    const control = document.querySelector('textarea[data-slot=textarea]');
     const rect = control.getBoundingClientRect();
     return [rect.x + 8, rect.x + rect.width / 2, rect.right - 8].every(x =>
       document.elementFromPoint(x, rect.y + Math.min(rect.height / 2, 20)) === control);
@@ -162,22 +162,25 @@ try {
   await view.scrollTo(thresholdSummary)
   await view.click(thresholdSummary)
   assert.equal(await view.evaluate(`document.querySelectorAll('${firstThreshold}').length`), 5)
-  assert.equal(await view.evaluate(`document.querySelector('${firstThreshold}').getAttribute('aria-valuenow')`), '0.75')
+  assert.equal(
+    await view.evaluate(`document.querySelector('${firstThreshold}').getAttribute('aria-valuetext')`),
+    '0.75',
+  )
   await view.evaluate(`document.querySelector('${firstThreshold}').focus()`)
   await view.press('ArrowRight')
-  await until(`document.querySelector('${firstThreshold}').getAttribute('aria-valuenow') === '0.76'`)
+  await until(`document.querySelector('${firstThreshold}').getAttribute('aria-valuetext') === '0.76'`)
   assert.equal(
     await view.evaluate('document.querySelector(".decision-review-threshold [data-flag]").textContent.trim()'),
     '默认 / 已保存 0.75',
   )
   await view.press('ArrowLeft')
-  await until(`document.querySelector('${firstThreshold}').getAttribute('aria-valuenow') === '0.75'`)
+  await until(`document.querySelector('${firstThreshold}').getAttribute('aria-valuetext') === '0.75'`)
   checks.push({ name: 'Host mounts five thresholds; keyboard moves by 0.01 while the saved/default flag stays fixed' })
   await clickText('添加规则')
   assert.equal(await view.evaluate('document.activeElement.tagName'), 'TEXTAREA')
   const multiline = '  第一行\n\n  npm test -- --runInBand\nlast line | 保留空格  \n'
   await view.type(multiline)
-  assert.equal(await view.evaluate('document.querySelector("textarea").value'), multiline)
+  assert.equal(await view.evaluate('document.querySelector("textarea[data-slot=textarea]").value'), multiline)
   await view.press('Tab', { modifiers: ['Shift'] })
   assert.equal(await view.evaluate(`document.activeElement.matches(${JSON.stringify(verdict)})`), true)
   await view.press('Enter')
@@ -204,8 +207,8 @@ try {
   await until('!document.querySelector(".decision-review-panel")')
   await view.scrollTo('button[aria-label="配置 决策评审"]')
   await view.click('button[aria-label="配置 决策评审"]')
-  await until('!!document.querySelector("textarea")')
-  assert.equal(await view.evaluate('document.querySelector("textarea").value'), multiline)
+  await until('!!document.querySelector("textarea[data-slot=textarea]")')
+  assert.equal(await view.evaluate('document.querySelector("textarea[data-slot=textarea]").value'), multiline)
   assert.equal(await view.evaluate(renderedVerdict), '拒绝')
   assert.equal(await view.evaluate(`document.querySelector('${timeoutInput}').value`), '5.2')
 
@@ -217,11 +220,16 @@ try {
   await clickText('保存')
   await until('document.body.innerText.includes("请修正有提示的规则后再保存。")')
   assert.equal(
-    await view.evaluate('[...document.querySelectorAll("textarea")].at(-1).getAttribute("aria-invalid")'),
+    await view.evaluate(
+      '[...document.querySelectorAll("textarea[data-slot=textarea]")].at(-1).getAttribute("aria-invalid")',
+    ),
     'true',
   )
   await view.click('.decision-review-rule-remove')
-  assert.equal(await view.evaluate('document.activeElement===document.querySelector("textarea")'), true)
+  assert.equal(
+    await view.evaluate('document.activeElement===document.querySelector("textarea[data-slot=textarea]")'),
+    true,
+  )
   await view.click('.decision-review-rule-remove')
   assert.equal(
     await view.evaluate('document.activeElement===document.querySelector(".decision-review-rules-add")'),

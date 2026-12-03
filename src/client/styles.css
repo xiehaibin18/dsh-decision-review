@@ -158,6 +158,32 @@
   flex: 1 1 200px;
 }
 
+.decision-review-password-toggle {
+  position: absolute;
+  inset-inline-end: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--decision-review-muted);
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.decision-review-password-toggle:enabled:hover {
+  background: var(--decision-review-hover);
+  color: inherit;
+}
+
+.decision-review-password-toggle:focus-visible {
+  outline: 2px solid var(--decision-review-focus);
+  outline-offset: 1px;
+}
+
 .decision-review-apikey-clear {
   flex: none;
 }
@@ -469,7 +495,7 @@
 }
 
 .decision-review-panel .decision-review-control:is(button):enabled:hover,
-.decision-review-panel .decision-review-control[data-popup-open] {
+.decision-review-panel .decision-review-control[data-open] {
   background: var(--decision-review-hover);
 }
 
@@ -495,19 +521,8 @@
   color: var(--decision-review-error);
 }
 
-/* Out of normal layout; the positioner still belongs to the panel's scroll/zoom context. */
-.decision-review-overlays {
-  position: absolute;
-  inset: 0;
-  z-index: 4;
-  pointer-events: none;
-}
-
-.decision-review-select-positioner[data-anchor-hidden] {
-  visibility: hidden;
-}
-
 .decision-review-panel .decision-review-select-content {
+  margin: 0;
   border: 1px solid var(--decision-review-input-border);
   background: var(--decision-review-surface);
   box-shadow: 0 8px 24px color-mix(in srgb, #000 18%, transparent);
@@ -526,12 +541,6 @@
 
 .decision-review-select-chevron,
 .decision-review-select-indicator {
-  color: var(--decision-review-muted);
-}
-
-.decision-review-select-scroll {
-  z-index: 1;
-  background: var(--decision-review-surface);
   color: var(--decision-review-muted);
 }
 
@@ -816,12 +825,12 @@
   background: var(--decision-review-surface);
   box-shadow: 0 1px 3px color-mix(in srgb, #000 22%, transparent);
   transition:
-    transform 110ms ease,
+    scale 110ms ease,
     box-shadow 110ms ease;
 }
 
 .decision-review-slider-thumb:hover {
-  transform: scale(1.08);
+  scale: 1.08;
 }
 
 .decision-review-slider-thumb:has(input:focus-visible) {
@@ -1007,15 +1016,9 @@
   white-space: nowrap;
 }
 
-.decision-review-stats .decision-review-popover-positioner {
-  z-index: 10;
-}
-
-.decision-review-stats .decision-review-popover-positioner[data-anchor-hidden] {
-  visibility: hidden;
-}
-
 .decision-review-stats .decision-review-popover {
+  z-index: 10;
+  margin: 0;
   box-sizing: border-box;
   width: 240px;
   max-width: var(--available-width);

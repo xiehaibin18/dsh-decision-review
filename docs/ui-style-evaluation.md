@@ -2,7 +2,15 @@
 
 ## 当前接入决策
 
-已选用官方 shadcn/ui 的 Base UI 版本，范围是配置面板、规则编辑器与会话统计卡片。共享的 Button、Input、Textarea、Select、Radio Group、Slider、Popover、Field 和 Label 源码以官方 [`shadcn@4.23.0` 的 Base registry](https://github.com/shadcn-ui/ui/tree/96da9cc7f1aa10580a3741664e2a77c721206c00/apps/v4/registry/bases/base/ui) 为起点，采用 [Base Nova registry 样式](https://ui.shadcn.com/r/styles/base-nova/select.json)的紧凑表单组合，保留实际使用的变体。布局、颜色和焦点改为插件作用域及 DSH 主题变量；不接入全局模板或其他产品区。组件源码的许可随安装包交付。
+从 `0.3.0` 起，客户端已全面由 Base UI 迁移至 shadcn / Vercel Labs 的 **`ui-sdk.dev`**（`@ui-sdk/core` + `@ui-sdk/react`，固定 `0.1.0-beta.23`），覆盖配置面板、规则编辑器、审批上下文卡片与会话统计卡片。
+
+- **控件原语**：`Button`、`Input`、`PasswordInput`（新增 API 密钥显示/隐藏切换）、`Textarea`、`Field` / `FieldLabel` / `FieldDescription`、`RadioGroup`、`Select`、`Slider`、`Popover` 与 `Collapsible`（用于审批上下文卡片折叠）全部基于 `@ui-sdk/react/*`，零额外传递依赖，并移除 React 18 遗留的 `React.forwardRef`。
+- **共享模块与样式隔离**：宿主继续通过 `window.__ModuleLoader__.load` 提供共享 React 19（`react`、`react/jsx-runtime`、`react-dom`），不打入第二份 React；Tailwind 维持 `dr:` 前缀作用域输出与 DSH 明/暗色主题变量，所有选择器严格通过 `check-stylesheet.mjs` 门禁。
+- **表单与交互行为**：所有受控文本控件统一使用 `onValueChange` 接入 `@ui-sdk/core` 行为引擎；阈值滑块通过 `format` 输出精确 `aria-valuetext`；`Select` 与 `Popover` 使用容器定位在缩放画布与滚动区域内保持主题一致和防遮挡。第三方客户端许可同步记录在 `assets/LICENSE.client`。
+
+### 历史记录：PR #11 Base UI 接入（已于 `0.3.0` 替换）
+
+此前版本（`0.1.x`–`0.2.0`）曾选用官方 shadcn/ui 的 Base UI `1.9.0` 版本，范围是配置面板、规则编辑器与会话统计卡片。共享的 Button、Input、Textarea、Select、Radio Group、Slider、Popover、Field 和 Label 源码以官方 [`shadcn@4.23.0` 的 Base registry](https://github.com/shadcn-ui/ui/tree/96da9cc7f1aa10580a3741664e2a77c721206c00/apps/v4/registry/bases/base/ui) 为起点，采用 [Base Nova registry 样式](https://ui.shadcn.com/r/styles/base-nova/select.json)的紧凑表单组合，保留实际使用的变体。布局、颜色和焦点改为插件作用域及 DSH 主题变量；不接入全局模板或其他产品区。组件源码的许可随安装包交付。
 
 Base UI 固定为 `1.9.0`，Tailwind 和 CLI 固定为 `4.3.5`；React 18 保持由宿主提供。增加的唯一共享模块是 `react-dom`，两个受支持宿主的导出见下方历史探针。Button 和 Textarea 的 React 18 引用用于规则增删焦点；Select 沿用官方组合，使用表单自己的非模态 Portal，按滚动裁切边界定位。产品文案、保存协议、草稿、规则校验与评审逻辑保持现有实现。
 

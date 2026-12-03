@@ -24,6 +24,7 @@ import { ThresholdEditor } from './threshold-editor.js'
 import { formatTimeoutSeconds, parseTimeoutSeconds, TIMEOUT_SECONDS_RANGE } from './timeout.js'
 import { Button } from './ui/button.js'
 import { Input } from './ui/input.js'
+import { PasswordInput } from './ui/password-input.js'
 
 type TextField = 'endpoint' | 'model'
 type DraftSettings = Omit<PublicSettings, 'rules' | 'timeoutMs' | Threshold> &
@@ -78,7 +79,6 @@ export function ConfigPanel({ t, resolveText, api }: ConfigPanelProps) {
 
 function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps & { initialConfig: ConfigResponse }) {
   const { rules: storedRules, ...initialFields } = initialConfig.settings
-  const [popupContainer, setPopupContainer] = React.useState<HTMLDivElement | null>(null)
   const [settings, setSettings] = React.useState(() => draftSettings(initialFields))
   const [rules, setRules] = React.useState<DraftRule[]>(() => draftRules(storedRules, { current: 1 }))
   const [problems, setProblems] = React.useState(initialConfig.problems)
@@ -267,7 +267,7 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
             type="text"
             inputMode={inputMode}
             value={settings[field]}
-            onChange={(event) => setField(field, event.target.value)}
+            onValueChange={(value) => setField(field, value)}
           />
         )}
       </SettingField>
@@ -276,7 +276,6 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
 
   return (
     <div className="decision-review-panel">
-      <div className="decision-review-overlays" ref={setPopupContainer} />
       <header className="decision-review-header">
         <div className="decision-review-header-top">
           <h2 className="decision-review-title">{t('panel.title')}</h2>
@@ -331,17 +330,18 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
               <SettingField label={t('apikey.label')} hint={[keyStatus, t('apikey.hint')].filter(Boolean).join(' ')}>
                 {(control) => (
                   <div className="decision-review-apikey-row">
-                    <Input
+                    <PasswordInput
                       {...control}
-                      type="password"
                       autoComplete="new-password"
                       value={apiKeyInput}
                       placeholder={settings.hasApiKey && !clearKey ? t('apikey.placeholder') : undefined}
-                      onChange={(event) => {
+                      onValueChange={(next) => {
                         markEdited()
-                        setApiKeyInput(event.target.value)
+                        setApiKeyInput(next)
                       }}
                       disabled={clearKey}
+                      showLabel={t('apikey.show')}
+                      hideLabel={t('apikey.hide')}
                       className="decision-review-apikey-input"
                     />
                     {settings.hasApiKey && (
@@ -385,7 +385,7 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
               type="text"
               inputMode="decimal"
               value={settings.timeoutSeconds}
-              onChange={(event) => setField('timeoutSeconds', event.target.value)}
+              onValueChange={(value) => setField('timeoutSeconds', value)}
               aria-invalid={timeoutError ? true : undefined}
               className="decision-review-timeout"
             />
@@ -396,7 +396,6 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
       <RulesEditor
         t={t}
         engine={settings.engine}
-        popupContainer={popupContainer}
         rules={rules}
         validation={validation}
         showMissing={showMissing}
@@ -417,7 +416,13 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
       )}
 
       <div className="decision-review-action-bar">
-        <Button onClick={save} disabled={saving} className="decision-review-save-button">
+        <Button
+          onClick={() => {
+            void save()
+          }}
+          disabled={saving}
+          className="decision-review-save-button"
+        >
           {t(saving ? 'saving' : 'save')}
         </Button>
         {showMissing && !validation.valid ? (
@@ -458,7 +463,9 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
         dirty={dirty}
         saving={saving}
         running={testing}
-        onRun={runTest}
+        onRun={() => {
+          void runTest()
+        }}
         results={results}
       />
     </div>

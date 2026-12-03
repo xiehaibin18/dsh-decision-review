@@ -112,8 +112,8 @@ function ThresholdField({
           aria-label={t('thresholds.exact', { field })}
           aria-describedby={invalid ? errorId : undefined}
           aria-invalid={invalid || undefined}
-          value={value}
-          onChange={(event) => onChange(event.currentTarget.value)}
+          value={String(value)}
+          onValueChange={(next) => onChange(next)}
         />
       </div>
       {invalid && (
@@ -134,9 +134,9 @@ function ThresholdField({
           step={0.01}
           largeStep={0.1}
           value={score}
+          format={(value) => String(value)}
           aria-labelledby={id}
           aria-describedby={`${hintId} ${defaultId}${same ? '' : ' ' + savedId}`}
-          getAriaValueText={(_formatted, score) => String(score)}
           onValueChange={onChange}
         />
         {!same && (

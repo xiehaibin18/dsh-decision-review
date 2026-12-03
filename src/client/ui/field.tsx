@@ -1,29 +1,43 @@
 /** @jsxRuntime classic */
+import {
+  Field as FieldPrimitive,
+  FieldDescription as FieldDescriptionPrimitive,
+  FieldLabel as FieldLabelPrimitive,
+} from '@ui-sdk/react/field'
 import * as React from 'react'
 import { cn } from './utils.js'
 
-export function Field({ className, ...props }: React.ComponentPropsWithoutRef<'div'>) {
+type FieldProps = Omit<React.ComponentProps<typeof FieldPrimitive>, 'className'> & {
+  className?: string
+}
+
+export function Field({ className, ...props }: FieldProps) {
   return (
-    <div
+    <FieldPrimitive
       {...props}
-      role="group"
-      data-slot="field"
       data-orientation="vertical"
       className={cn('dr:flex dr:w-full dr:min-w-0 dr:flex-col dr:gap-[4px]', className)}
     />
   )
 }
 
-export function FieldLabel({ className, ...props }: React.ComponentPropsWithoutRef<'label'>) {
+type FieldLabelProps = Omit<React.ComponentProps<typeof FieldLabelPrimitive>, 'className'> & {
+  className?: string
+}
+
+export function FieldLabel({ className, ...props }: FieldLabelProps) {
   return (
-    <label
+    <FieldLabelPrimitive
       {...props}
-      data-slot="field-label"
       className={cn('dr:flex dr:w-fit dr:items-center dr:[font-weight:500] dr:select-none', className)}
     />
   )
 }
 
-export function FieldDescription({ className, ...props }: React.ComponentPropsWithoutRef<'p'>) {
-  return <p {...props} data-slot="field-description" className={cn('decision-review-field-description', className)} />
+type FieldDescriptionProps = Omit<React.ComponentProps<typeof FieldDescriptionPrimitive>, 'className'> & {
+  className?: string
+}
+
+export function FieldDescription({ className, ...props }: FieldDescriptionProps) {
+  return <FieldDescriptionPrimitive {...props} className={cn('decision-review-field-description', className)} />
 }

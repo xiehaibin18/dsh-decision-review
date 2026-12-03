@@ -10,6 +10,7 @@ import {
 } from '../shared/contracts.js'
 import type { ReviewApi } from './api.js'
 import type { ResolveText, Translate } from './messages.js'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 
 interface SignalRow {
   key: string
@@ -159,9 +160,10 @@ export interface PendingApprovalCardProps {
 
 /** Rich read-only review context card rendered directly above the host's official approval card. */
 export function PendingApprovalCard({ t, resolveText, pending }: PendingApprovalCardProps) {
-  const [collapsed, setCollapsed] = React.useState(false)
+  const [expanded, setExpanded] = React.useState(true)
   const [showAllScores, setShowAllScores] = React.useState(false)
 
+  const collapsed = !expanded
   const rule = matchedRuleInfo(pending.why)
   const reason = resolveText(pending.display)
   const allRows = pending.scores ? buildSignalRows(t, pending.scores, pending.why) : []
@@ -179,59 +181,53 @@ export function PendingApprovalCard({ t, resolveText, pending }: PendingApproval
       data-collapsed={collapsed || undefined}
       aria-label={t('approval.brand')}
     >
-      <header className="decision-review-approval-header">
-        <div className="decision-review-approval-identity">
-          <svg
-            aria-hidden="true"
-            width="15"
-            height="15"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="decision-review-approval-shield"
-          >
-            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
-            <path d="M12 8v4" />
-            <path d="M12 16h.01" />
-          </svg>
-          <span className="decision-review-approval-brand">{t('approval.brand')}</span>
-          <span className="decision-review-approval-risk" data-risk={pending.risk}>
-            {t(`test.risk.${pending.risk}`)}
-          </span>
-          <code className="decision-review-approval-tool">{pending.tool}</code>
-          {pending.isPtcInner && <span className="decision-review-approval-ptc">{t('approval.ptc')}</span>}
-        </div>
-        <button
-          type="button"
-          className="decision-review-approval-toggle"
-          aria-expanded={!collapsed}
-          onClick={() => setCollapsed((value) => !value)}
-        >
-          <span>{t(collapsed ? 'approval.expand' : 'approval.collapse')}</span>
-          <svg
-            aria-hidden="true"
-            width="13"
-            height="13"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            className="decision-review-approval-chevron"
-          >
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </button>
-      </header>
+      <Collapsible open={expanded} onOpenChange={setExpanded}>
+        <header className="decision-review-approval-header">
+          <div className="decision-review-approval-identity">
+            <svg
+              aria-hidden="true"
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="decision-review-approval-shield"
+            >
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+              <path d="M12 8v4" />
+              <path d="M12 16h.01" />
+            </svg>
+            <span className="decision-review-approval-brand">{t('approval.brand')}</span>
+            <span className="decision-review-approval-risk" data-risk={pending.risk}>
+              {t(`test.risk.${pending.risk}`)}
+            </span>
+            <code className="decision-review-approval-tool">{pending.tool}</code>
+            {pending.isPtcInner && <span className="decision-review-approval-ptc">{t('approval.ptc')}</span>}
+          </div>
+          <CollapsibleTrigger className="decision-review-approval-toggle">
+            <span>{t(collapsed ? 'approval.expand' : 'approval.collapse')}</span>
+            <svg
+              aria-hidden="true"
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="decision-review-approval-chevron"
+            >
+              <path d="m6 9 6 6 6-6" />
+            </svg>
+          </CollapsibleTrigger>
+        </header>
 
-      {collapsed ? (
-        <p className="decision-review-approval-compact">{reason}</p>
-      ) : (
-        <div className="decision-review-approval-body">
+        {collapsed && <p className="decision-review-approval-compact">{reason}</p>}
+        <CollapsiblePanel className="decision-review-approval-body">
           {hasActionBody && (
             <div className="decision-review-approval-block">
               <div className="decision-review-approval-block-head">
@@ -332,8 +328,8 @@ export function PendingApprovalCard({ t, resolveText, pending }: PendingApproval
               </div>
             </div>
           )}
-        </div>
-      )}
+        </CollapsiblePanel>
+      </Collapsible>
     </section>
   )
 }

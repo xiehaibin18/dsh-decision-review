@@ -1,76 +1,85 @@
 /** @jsxRuntime classic */
-import { Select as SelectPrimitive } from '@base-ui/react/select'
+import {
+  Select as SelectPrimitive,
+  SelectContent as SelectContentPrimitive,
+  SelectItem as SelectItemPrimitive,
+  SelectItemIndicator,
+  SelectItemText,
+  SelectTrigger as SelectTriggerPrimitive,
+  SelectValue as SelectValuePrimitive,
+} from '@ui-sdk/react/select'
 import * as React from 'react'
 import { cn } from './utils.js'
 
-export const Select = SelectPrimitive.Root
+export const Select = SelectPrimitive
 
-export function SelectValue(props: SelectPrimitive.Value.Props) {
-  return <SelectPrimitive.Value data-slot="select-value" {...props} />
+export function SelectValue(props: React.ComponentProps<typeof SelectValuePrimitive>) {
+  return <SelectValuePrimitive {...props} />
 }
 
-export function SelectTrigger({ className, children, ...props }: SelectPrimitive.Trigger.Props) {
+type SelectTriggerProps = Omit<React.ComponentProps<typeof SelectTriggerPrimitive>, 'className' | 'children'> & {
+  className?: string
+  children?: React.ReactNode
+}
+
+export function SelectTrigger({ className, children, ...props }: SelectTriggerProps) {
   return (
-    <SelectPrimitive.Trigger
+    <SelectTriggerPrimitive
       {...props}
-      data-slot="select-trigger"
       className={cn(
         'decision-review-control decision-review-input dr:flex dr:min-h-[32px] dr:w-full dr:min-w-0 dr:items-center dr:justify-between dr:gap-[8px] dr:rounded-[var(--decision-review-radius)] dr:px-[10px] dr:py-[6px] dr:text-start dr:select-none dr:enabled:cursor-pointer dr:disabled:cursor-not-allowed dr:disabled:opacity-55',
         className,
       )}
     >
       {children}
-      <SelectPrimitive.Icon render={<Chevron />} />
-    </SelectPrimitive.Trigger>
+      <Chevron />
+    </SelectTriggerPrimitive>
   )
 }
 
-type SelectContentProps = SelectPrimitive.Popup.Props &
-  Pick<SelectPrimitive.Positioner.Props, 'collisionBoundary'> & {
-    container: HTMLElement | null
-  }
-
-export function SelectContent({ className, children, container, collisionBoundary, ...props }: SelectContentProps) {
-  return (
-    <SelectPrimitive.Portal container={container}>
-      <SelectPrimitive.Positioner
-        side="bottom"
-        sideOffset={4}
-        align="start"
-        alignItemWithTrigger={false}
-        collisionBoundary={collisionBoundary}
-        collisionPadding={6}
-        className="decision-review-select-positioner dr:isolate"
-      >
-        <SelectPrimitive.Popup
-          {...props}
-          data-slot="select-content"
-          className={cn(
-            'decision-review-select-content dr:relative dr:isolate dr:max-h-(--available-height) dr:w-(--anchor-width) dr:overflow-x-hidden dr:overflow-y-auto dr:rounded-[var(--decision-review-radius)] dr:p-[4px]',
-            className,
-          )}
-        >
-          <SelectScrollUpButton />
-          <SelectPrimitive.List>{children}</SelectPrimitive.List>
-          <SelectScrollDownButton />
-        </SelectPrimitive.Popup>
-      </SelectPrimitive.Positioner>
-    </SelectPrimitive.Portal>
-  )
+type SelectContentProps = Omit<React.ComponentProps<typeof SelectContentPrimitive>, 'className'> & {
+  className?: string
 }
 
-export function SelectItem({ className, children, ...props }: SelectPrimitive.Item.Props) {
+export function SelectContent({ className, children, container, ...props }: SelectContentProps) {
   return (
-    <SelectPrimitive.Item
+    <SelectContentPrimitive
+      side="bottom"
+      sideOffset={4}
+      align="start"
+      alignItemWithTrigger={false}
+      collisionPadding={6}
+      container={container}
       {...props}
-      data-slot="select-item"
+      className={cn(
+        'decision-review-select-content dr:isolate dr:max-h-(--available-height) dr:w-(--anchor-width) dr:overflow-x-hidden dr:overflow-y-auto dr:rounded-[var(--decision-review-radius)] dr:p-[4px]',
+        className,
+      )}
+    >
+      {children}
+    </SelectContentPrimitive>
+  )
+}
+
+type SelectItemProps<T extends string = string> = Omit<
+  React.ComponentProps<typeof SelectItemPrimitive<T>>,
+  'className' | 'children'
+> & {
+  className?: string
+  children?: React.ReactNode
+}
+
+export function SelectItem<T extends string = string>({ className, children, ...props }: SelectItemProps<T>) {
+  return (
+    <SelectItemPrimitive<T>
+      {...props}
       className={cn(
         'decision-review-select-item dr:relative dr:flex dr:w-full dr:cursor-default dr:items-center dr:justify-between dr:gap-[8px] dr:rounded-[var(--decision-review-item-radius)] dr:px-[8px] dr:py-[6px] dr:select-none dr:data-disabled:pointer-events-none dr:data-disabled:opacity-55',
         className,
       )}
     >
-      <SelectPrimitive.ItemText>{children}</SelectPrimitive.ItemText>
-      <SelectPrimitive.ItemIndicator render={<span className="decision-review-select-indicator" />}>
+      <SelectItemText>{children}</SelectItemText>
+      <SelectItemIndicator className="decision-review-select-indicator">
         <svg
           aria-hidden="true"
           width="14"
@@ -82,24 +91,8 @@ export function SelectItem({ className, children, ...props }: SelectPrimitive.It
         >
           <path d="m5 12 4 4L19 6" />
         </svg>
-      </SelectPrimitive.ItemIndicator>
-    </SelectPrimitive.Item>
-  )
-}
-
-function SelectScrollUpButton() {
-  return (
-    <SelectPrimitive.ScrollUpArrow className="decision-review-select-scroll dr:sticky dr:top-0 dr:flex dr:w-full dr:justify-center">
-      <Chevron up />
-    </SelectPrimitive.ScrollUpArrow>
-  )
-}
-
-function SelectScrollDownButton() {
-  return (
-    <SelectPrimitive.ScrollDownArrow className="decision-review-select-scroll dr:sticky dr:bottom-0 dr:flex dr:w-full dr:justify-center">
-      <Chevron />
-    </SelectPrimitive.ScrollDownArrow>
+      </SelectItemIndicator>
+    </SelectItemPrimitive>
   )
 }
 

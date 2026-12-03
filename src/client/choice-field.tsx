@@ -13,20 +13,19 @@ interface ChoiceFieldProps<Value extends string> {
 
 export function ChoiceField<Value extends string>({ label, hint, value, items, onChange }: ChoiceFieldProps<Value>) {
   const id = React.useId()
-  const hintId = id + '-hint'
   return (
     <Field>
       <span id={id} className="decision-review-field-title">
         {label}
       </span>
-      <RadioGroup<Value> aria-labelledby={id} aria-describedby={hintId} value={value} onValueChange={onChange} required>
+      <RadioGroup<Value> aria-labelledby={id} value={value} onValueChange={onChange} required>
         {items.map((item) => (
           <RadioGroupItem key={item.value} value={item.value}>
             {item.label}
           </RadioGroupItem>
         ))}
       </RadioGroup>
-      <FieldDescription id={hintId}>{hint}</FieldDescription>
+      <FieldDescription>{hint}</FieldDescription>
     </Field>
   )
 }

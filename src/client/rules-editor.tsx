@@ -24,7 +24,6 @@ interface RuleEditorProps {
   showMissing: boolean
   autoFocus: boolean
   conditionRef: React.Ref<HTMLTextAreaElement>
-  popupContainer: HTMLElement | null
   baseId: string
 }
 
@@ -37,7 +36,6 @@ function RuleEditor({
   showMissing,
   autoFocus,
   conditionRef,
-  popupContainer,
   baseId,
 }: RuleEditorProps) {
   const n = index + 1
@@ -73,7 +71,6 @@ function RuleEditor({
         <SelectField<RuleVerdict>
           id={verdictId}
           className="decision-review-rule-verdict"
-          container={popupContainer}
           value={verdict}
           items={RULE_VERDICTS.map((value) => ({ value, label: t(`rules.verdict.${value}`) }))}
           onChange={(value) => onChange({ verdict: value })}
@@ -93,7 +90,7 @@ function RuleEditor({
           id={conditionId}
           ref={conditionRef}
           value={rule.condition}
-          onChange={(event) => onChange({ condition: event.target.value })}
+          onValueChange={(condition) => onChange({ condition })}
           placeholder={t('rules.condition.placeholder')}
           rows={4}
           autoFocus={autoFocus}
@@ -123,7 +120,6 @@ function RuleEditor({
 interface RulesEditorProps {
   t: Translate
   engine: ReviewEngine
-  popupContainer: HTMLElement | null
   rules: DraftRule[]
   validation: ReturnType<typeof validateRules>
   onAdd: () => void
@@ -136,7 +132,6 @@ interface RulesEditorProps {
 export function RulesEditor({
   t,
   engine,
-  popupContainer,
   rules,
   validation,
   onAdd,
@@ -211,7 +206,6 @@ export function RulesEditor({
             {rules.map((rule, index) => (
               <li key={rule.id}>
                 <RuleEditor
-                  popupContainer={popupContainer}
                   baseId={sectionId + '-rule-' + rule.id}
                   t={t}
                   rule={rule}

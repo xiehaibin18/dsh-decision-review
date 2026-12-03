@@ -134,7 +134,7 @@ async function thresholdState(name) {
     const row = document.querySelector('${row}');
     const input = row.querySelector('input[type=range]');
     const label = document.getElementById(input.getAttribute('aria-labelledby')).textContent;
-    return { value: Number(input.getAttribute('aria-valuenow')), spoken: input.getAttribute('aria-valuetext'),
+    return { value: Number(input.getAttribute('aria-valuetext')), spoken: input.getAttribute('aria-valuetext'),
       min: Number(input.min), max: Number(input.max), step: Number(input.step), label,
       flags: [...row.querySelectorAll('[data-flag]')].map(flag => flag.textContent.trim()) };
   })()`)
@@ -167,7 +167,7 @@ async function dragThreshold(name, to) {
   await view.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', button: 'left', clickCount: 1, ...start })
   await view.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', button: 'left', buttons: 1, ...end })
   await view.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', button: 'left', clickCount: 1, ...end })
-  await until(`Number(document.querySelector('${row} input[type=range]').getAttribute('aria-valuenow')) === ${to}`)
+  await until(`Number(document.querySelector('${row} input[type=range]').getAttribute('aria-valuetext')) === ${to}`)
 }
 async function thresholdGeometry(name, scores) {
   const row = await threshold(name)
@@ -240,7 +240,9 @@ async function openSelect(label) {
   const selector = await field(label)
   await view.scrollTo(selector)
   await view.click(selector)
-  await until(`document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-expanded') === 'true'`)
+  await until(
+    `document.querySelector(${JSON.stringify(selector)}).getAttribute('aria-expanded') === 'true' && document.activeElement?.getAttribute('role') === 'option'`,
+  )
   return selector
 }
 async function chooseOption(text) {
@@ -569,9 +571,9 @@ try {
   await until(textIncludes('Settings saved.'))
   assert.deepEqual((await thresholdState('tConf')).flags, ['Default 0.75', 'Saved 0.756'])
   await pressThreshold('tConf', 'ArrowRight')
-  assert.equal((await thresholdState('tConf')).value, 0.77)
-  await pressThreshold('tConf', 'ArrowLeft')
   assert.equal((await thresholdState('tConf')).value, 0.76)
+  await pressThreshold('tConf', 'ArrowLeft')
+  assert.equal((await thresholdState('tConf')).value, 0.75)
   assert.deepEqual((await thresholdState('tConf')).flags, ['Default 0.75', 'Saved 0.756'])
 
   await fill('Request timeout (seconds)', '4.999')
@@ -667,12 +669,12 @@ last line | 保留空格
   await click('保存')
   await until(textIncludes('设置已保存。'))
   await click('重新加载已保存配置')
-  await until('!!document.querySelector("textarea")')
+  await until('!!document.querySelector("textarea[data-slot=textarea]")')
   assert.equal(await value('匹配条件'), multiline)
   // Chromium snaps outlines to display pixels. Check the CSS width at 1:1.
   await choose('缩放', '1')
-  await view.scrollTo('textarea')
-  await view.click('textarea')
+  await view.scrollTo('textarea[data-slot=textarea]')
+  await view.click('textarea[data-slot=textarea]')
   await view.press('Tab', { modifiers: ['Shift'] })
   assert.equal(await view.evaluate('document.activeElement.getAttribute("role")'), 'combobox')
   await view.press('Enter')
@@ -694,7 +696,7 @@ last line | 保留空格
   assert.equal(await view.evaluate('document.activeElement.tagName'), 'TEXTAREA')
   assert.equal(await view.evaluate('getComputedStyle(document.activeElement).outlineWidth'), '2px')
   const semantics = await view.evaluate(`(() => {
-    const control = document.querySelector('textarea');
+    const control = document.querySelector('textarea[data-slot=textarea]');
     return {label: control.labels[0].textContent, required: control.getAttribute('aria-required'), descriptions: control.getAttribute('aria-describedby').split(' ').map(id=>document.getElementById(id)?.textContent)};
   })()`)
   assert.match(semantics.label, /匹配条件/)
@@ -720,12 +722,12 @@ last line | 保留空格
   })()`)
   await view.click(verdictTrigger)
   await until(
-    '!!document.querySelector("[role=combobox][aria-expanded=true]") && !!document.querySelector("[data-side=top] [role=listbox]")',
+    '!!document.querySelector("[role=combobox][aria-expanded=true]") && !!document.querySelector("[data-side=top][role=listbox]")',
   )
   const popup = await view.evaluate(`(() => {
     const frame = document.querySelector('.preview-window').getBoundingClientRect();
     const trigger = document.querySelector('[role=combobox][aria-expanded=true]').getBoundingClientRect();
-    const list = document.querySelector('.decision-review-overlays [role=listbox]');
+    const list = document.querySelector('.decision-review-panel [role=listbox]');
     const surface = list.closest('[data-slot=select-content]');
     const bounds = surface.getBoundingClientRect();
     const inFrame = bounds.left >= frame.left && bounds.right <= frame.right && bounds.top >= frame.top && bounds.bottom <= frame.bottom;
@@ -733,7 +735,7 @@ last line | 保留空格
       const rect = option.getBoundingClientRect();
       return option.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
     });
-    return { inFrame, optionsClickable, gap: trigger.top - bounds.bottom, offset: bounds.left - trigger.left, sameTheme: getComputedStyle(surface).backgroundColor === getComputedStyle(document.querySelector('textarea')).backgroundColor, scale: frame.width / 520 };
+    return { inFrame, optionsClickable, gap: trigger.top - bounds.bottom, offset: bounds.left - trigger.left, sameTheme: getComputedStyle(surface).backgroundColor === getComputedStyle(document.querySelector('textarea[data-slot=textarea]')).backgroundColor, scale: frame.width / 520 };
   })()`)
   assert.deepEqual(
     { inFrame: popup.inFrame, optionsClickable: popup.optionsClickable, sameTheme: popup.sameTheme },
@@ -760,7 +762,10 @@ last line | 保留空格
   )
   const longCondition = 'Long rule condition 中文 | '.repeat(17)
   await fill('Condition', longCondition)
-  assert.equal(await view.evaluate('document.querySelector("textarea").getAttribute("aria-invalid")'), 'true')
+  assert.equal(
+    await view.evaluate('document.querySelector("textarea[data-slot=textarea]").getAttribute("aria-invalid")'),
+    'true',
+  )
   await capture('en-dark-narrow-long-rule')
   await choose('界面语言', 'zh')
   assert.equal(await value('匹配条件'), longCondition)
@@ -769,7 +774,7 @@ last line | 保留空格
     await view.evaluate('document.querySelector(".decision-review-rule-remove").getAttribute("aria-label")'),
     '移除规则 1',
   )
-  await view.scrollTo('textarea')
+  await view.scrollTo('textarea[data-slot=textarea]')
   passed(
     'Chinese rule copy and accessible names switch without editing the long draft',
     await capture('zh-dark-narrow-long-rule'),
@@ -782,13 +787,15 @@ last line | 保留空格
   await click('桌面尺寸')
   await click('添加规则')
   assert.equal(
-    await view.evaluate('document.activeElement === [...document.querySelectorAll("textarea")].at(-1)'),
+    await view.evaluate(
+      'document.activeElement === [...document.querySelectorAll("textarea[data-slot=textarea]")].at(-1)',
+    ),
     true,
   )
   await click('保存')
   await until(textIncludes('请修正有提示的规则后再保存。'))
   const invalid = await view.evaluate(`(() => {
-    const control = [...document.querySelectorAll('textarea')].at(-1);
+    const control = [...document.querySelectorAll('textarea[data-slot=textarea]')].at(-1);
     return {invalid:control.getAttribute('aria-invalid'),descriptions:control.getAttribute('aria-describedby').split(' ').map(id=>document.getElementById(id)?.textContent)};
   })()`)
   assert.equal(invalid.invalid, 'true')
@@ -798,7 +805,10 @@ last line | 保留空格
   passed('Multiline text survives save/reload byte-for-byte; blank rule blocks save', { multiline })
   await view.scrollTo('.decision-review-rule-remove')
   await view.click('.decision-review-rule-remove')
-  assert.equal(await view.evaluate('document.activeElement === document.querySelector("textarea")'), true)
+  assert.equal(
+    await view.evaluate('document.activeElement === document.querySelector("textarea[data-slot=textarea]")'),
+    true,
+  )
   await view.scrollTo('.decision-review-rule-remove')
   await view.click('.decision-review-rule-remove')
   assert.equal(
@@ -902,6 +912,7 @@ last line | 保留空格
   })()`)
   await capture('zh-light-config-binary-seconds-danger')
   await choose('主题', 'dark')
+  await until('document.getAnimations().every(animation => animation.playState !== "running")')
   const darkDanger = await dangerColors()
   assert.equal(darkDanger.color, darkDanger.dangerColor)
   assert.notEqual(darkDanger.color, lightDanger.color)

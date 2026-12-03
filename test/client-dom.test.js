@@ -108,14 +108,23 @@ describe('built client in a simulated DSH host', () => {
     }
 
     const click = (label) => act(async () => button(label).click())
-    const password = () => container.querySelector('input[type=password]')
-    const rule = () => container.querySelector('textarea')
+    const password = () => container.querySelector('input[data-slot="password-input-control"]')
+    const rule = () => container.querySelector('textarea[data-slot="textarea"]')
     const verdict = () => rule().closest('section').querySelector('[role="combobox"]')
 
     await client.render(CONFIG_SLOT, { view: 'page' })
     expect(container.textContent).toMatch(/Decision Review/)
+    expect(password().type).toBe('password')
     expect(password().value).toBe('')
     expect(password().placeholder).toMatch(/saved/)
+    const togglePassword = () => container.querySelector('button[data-slot="password-input-toggle"]')
+    expect(togglePassword().getAttribute('aria-label')).toBe('Show API key')
+    await act(async () => togglePassword().click())
+    expect(password().type).toBe('text')
+    expect(togglePassword().getAttribute('aria-pressed')).toBe('true')
+    expect(togglePassword().getAttribute('aria-label')).toBe('Hide API key')
+    await act(async () => togglePassword().click())
+    expect(password().type).toBe('password')
     expect(button('Run smoke test (3 scenarios)').disabled).toBe(false)
 
     await click('Add rule')

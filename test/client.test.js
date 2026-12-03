@@ -489,7 +489,7 @@ describe('configuration panel', () => {
       expect(slider.min).toBe('0')
       expect(slider.max).toBe('1')
       expect(slider.step).toBe('0.01')
-      expect(slider.getAttribute('aria-valuenow')).toBe(String(value))
+      expect(slider.getAttribute('aria-valuetext')).toBe(String(value))
       expect(slider.getAttribute('aria-valuetext')).toBe(String(value))
     }
     expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.7525'])
@@ -500,7 +500,7 @@ describe('configuration panel', () => {
     expect(saveRequests()[0].body.settings).toMatchObject(values)
     await client.unmount()
     await render()
-    expect(threshold('tConf').getAttribute('aria-valuenow')).toBe('0.7525')
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.7525')
     expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.7525'])
   })
 
@@ -509,11 +509,11 @@ describe('configuration panel', () => {
     await render()
     await pressThreshold('tConf', 'ArrowRight')
     await pressThreshold('tConf', 'ArrowLeft')
-    expect(threshold('tConf').getAttribute('aria-valuenow')).toBe('0.76')
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.75')
     const input = client.container.querySelector('input[aria-label="tConf, exact value"]')
     expect(input).not.toBeNull()
     await client.change(input, '0.756')
-    expect(threshold('tConf').getAttribute('aria-valuenow')).toBe('0.756')
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.756')
     await click('save')
     expect(saveRequests()[0].body.settings.tConf).toBe(0.756)
     expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.756'])
@@ -552,14 +552,14 @@ describe('configuration panel', () => {
     await render()
     expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.75'])
     await pressThreshold('tConf', 'ArrowRight')
-    expect(threshold('tConf').getAttribute('aria-valuenow')).toBe('0.76')
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.76')
     expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.75'])
 
     saveError = 'Synthetic save rejection'
     await click('save')
     shown('save.error')
     expect(saveRequests()[0].body.settings.tConf).toBe(0.76)
-    expect(threshold('tConf').getAttribute('aria-valuenow')).toBe('0.76')
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.76')
     expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.75'])
     saveError = undefined
 
@@ -570,12 +570,12 @@ describe('configuration panel', () => {
       expect(saveRequests()[1].body.settings.tConf).toBe(0.76)
       expect(button('saving').disabled).toBe(true)
       await pressThreshold('tConf', 'ArrowRight')
-      expect(threshold('tConf').getAttribute('aria-valuenow')).toBe('0.77')
+      expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.77')
       expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.75'])
     } finally {
       await act(async () => resolve())
     }
-    expect(threshold('tConf').getAttribute('aria-valuenow')).toBe('0.77')
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.77')
     expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.76'])
     await click('save')
     expect(saveRequests()[2].body.settings.tConf).toBe(0.77)

@@ -1,5 +1,5 @@
 /** @jsxRuntime classic */
-import { Button as ButtonPrimitive } from '@base-ui/react/button'
+import { Button as ButtonPrimitive } from '@ui-sdk/react/button'
 import { cva, type VariantProps } from 'class-variance-authority'
 import * as React from 'react'
 import { cn } from './utils.js'
@@ -23,18 +23,18 @@ const buttonVariants = cva(
   },
 )
 
-export const Button = React.forwardRef<
-  HTMLButtonElement,
-  React.ComponentPropsWithoutRef<typeof ButtonPrimitive> & VariantProps<typeof buttonVariants>
->(function Button({ className, variant, size, type = 'button', ...props }, ref) {
+type ButtonProps = Omit<React.ComponentProps<typeof ButtonPrimitive>, 'className'> &
+  VariantProps<typeof buttonVariants> & {
+    className?: string
+  }
+
+export function Button({ className, variant, size, type = 'button', ...props }: ButtonProps) {
   return (
     <ButtonPrimitive
       {...props}
-      ref={ref}
       type={type}
-      data-slot="button"
       data-variant={variant ?? 'default'}
       className={cn(buttonVariants({ variant, size }), className)}
     />
   )
-})
+}

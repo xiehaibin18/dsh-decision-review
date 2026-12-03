@@ -26,7 +26,7 @@ bun install --frozen-lockfile
 | `src/server/index.ts` | 宿主插件入口；设置、快照、两个评审引擎、裁决、路由和记录各自独立 |
 | `src/client/index.ts` | DSH 入口；slot、locale、共享 React 与样式生命周期适配 |
 | `src/client/*.tsx`、`api.ts`、`messages.ts`、`styles.*` | 宿主与预览共用的真实组件、类型化 HTTP 客户端、文案和样式 |
-| `src/client/ui/`、`components.json` | 本地维护的官方 shadcn/ui Base UI 源码、Tailwind 输入与 registry 配置 |
+| `src/client/ui/`、`components.json` | 本地维护的 `@ui-sdk/react`（`ui-sdk.dev`）控件封装、Tailwind 输入与路径配置 |
 | `preview/` | Bun HTML/TSX 入口、中文控制区、内存 HTTP 场景服务和开发测试；不进入安装包 |
 | `src/shared/contracts.ts` | 插件拥有的设置、规则限制和 HTTP 消息类型 |
 | `assets/` | patch、图标与插件元数据的中英文 locale |
@@ -38,7 +38,7 @@ bun install --frozen-lockfile
 
 开发依赖 [dsh-plugin-dev](https://github.com/xiehaibin18/dsh-plugin-dev) 提供 Bun 预览服务器、语言和主题控件，以及构建后的运行时导入检查。`package.json` 使用完整 GitHub 提交 SHA 固定源码版本。更新时同步提交 `bun.lock`，并按安装包验收验证生产产物。
 
-服务端构建目标明确为 Node ESM，产物仅保留 Node 内置模块导入。客户端输出 CJS 后包装为 DSH 的 `window.__ModuleLoader__.load` 工厂：只从宿主共享模块表取用 `react`、`react/jsx-runtime` 和 `react-dom`。Base UI 与样式辅助库进入客户端生产包，宿主类型包只用于编译，Tailwind 只用于生成 CSS。构建检查输入元数据和最终 JavaScript 导入，防止打入第二份 React 或留下未声明的运行时导入。产物不包含源码映射、本机绝对路径或开发服务器地址。
+服务端构建目标明确为 Node ESM，产物仅保留 Node 内置模块导入。客户端输出 CJS 后包装为 DSH 的 `window.__ModuleLoader__.load` 工厂：只从宿主共享模块表取用 `react`、`react/jsx-runtime` 和 `react-dom`。`@ui-sdk/core`、`@ui-sdk/react` 与样式辅助库进入客户端生产包，宿主类型包只用于编译，Tailwind 只用于生成 CSS。构建检查输入元数据和最终 JavaScript 导入，防止打入第二份 React 或留下未声明的运行时导入。产物不包含源码映射、本机绝对路径或开发服务器地址。
 
 ## 维护约定
 
@@ -120,6 +120,6 @@ dsh plugin --profile YOUR_PROFILE add ./artifacts/local-decision-review-0.2.0.tg
 
 ## 表单控件与样式
 
-配置面板和规则编辑器使用 [shadcn/ui Base UI 的接入方案](ui-style-evaluation.md#当前接入决策)。`build` 与 `dev` 都用冻结的 Tailwind CLI 从 `src/client/ui/control-styles.css` 编译同一个忽略提交的 `control-styles.generated.css`；开发服务另起一个随服务退出的 CSS watcher。Tailwind 扫描只包含同目录控件 TSX；布局和宿主颜色变量仍由插件作用域 CSS 管理。
+配置面板、规则编辑器、审批上下文卡片与统计浮层使用 [`@ui-sdk/react`（`ui-sdk.dev`）接入方案](ui-style-evaluation.md#当前接入决策)。`build` 与 `dev` 都用冻结的 Tailwind CLI 从 `src/client/ui/control-styles.css` 编译同一个忽略提交的 `control-styles.generated.css`；开发服务另起一个随服务退出的 CSS watcher。Tailwind 扫描只包含同目录控件 TSX；布局和宿主颜色变量仍由插件作用域 CSS 管理。
 
-升级 registry 组件时，先在临时目录取出固定上游源码，再逐个合并所需改动；`components.json` 记录 Base Nova、前缀及本地路径。保留引用转发、表单语义和本地 Portal。构建和隔离 Node 探针检查最终 CSS 的每个选择器：选择器列表中的每一项必须从 `dr:` 工具类或 `decision-review-` 类开始。只允许项目当前使用的分组规则和有父级作用域的嵌套修饰，拒绝全局选择器、越出插件范围的同级选择器、Preflight 和未加前缀的内部变量。与浏览器 bundle 一同分发的第三方许可记录在 `assets/LICENSE.client`。
+维护 `src/client/ui/` 封装时，直接使用 React 19 `ref` prop、表单语义与 `@ui-sdk/react` 原生 top-layer/容器定位（不依赖 `React.forwardRef`）。构建和隔离 Node 探针检查最终 CSS 的每个选择器：选择器列表中的每一项必须从 `dr:` 工具类或 `decision-review-` 类开始。只允许项目当前使用的分组规则和有父级作用域的嵌套修饰，拒绝全局选择器、越出插件范围的同级选择器、Preflight 和未加前缀的内部变量。与浏览器 bundle 一同分发的第三方许可记录在 `assets/LICENSE.client`。
