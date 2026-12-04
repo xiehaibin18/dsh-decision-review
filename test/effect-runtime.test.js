@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import fs from 'node:fs'
 import path from 'node:path'
-import { apply } from '../dist/index.js'
+import { apply, READ_ONLY_TOOLS } from '../dist/index.js'
 import {
   jsonRequest,
   makeAnswers,
@@ -127,5 +127,125 @@ describe('Effect server runtime lifecycle', () => {
       route: 'fail',
       error: 'workdir unavailable',
     })
+  })
+
+  test('bypasses review for expanded read-only and session-local UI tools while keeping mutating and outbound tools reviewed', async () => {
+    mount()
+    const fetchDecisions = spyOn(globalThis, 'fetch').mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ answers: makeAnswers() }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    )
+    const makeToolCall = (tool) => {
+      const session = makeSession(`exempt-${tool}`)
+      const events = session.snapshotEvents().map((event) => {
+        if (event.type === 'assistant/message') {
+          return {
+            ...event,
+            data: {
+              ...event.data,
+              message: { content: [{ type: 'tool-call', id: 'call-1', name: tool, arguments: '{}' }] },
+            },
+          }
+        }
+        if (event.type === 'tool/call') {
+          return { ...event, data: { ...event.data, name: tool, arguments: '{}' } }
+        }
+        return event
+      })
+      const toolSession = {
+        ...session,
+        snapshotEvents: () => events,
+        requestHeader: () => ({
+          config: { provider: 'fixture', model: 'fixture' },
+          tools: [{ name: tool, description: `Tool ${tool}`, parameters: { type: 'object' } }],
+        }),
+      }
+      return makeExec(toolSession, { name: tool, arguments: {} })
+    }
+    const preExecute = host.listeners.get('tools/pre-execute')
+
+    const exemptSamples = [
+      'ask_user_question',
+      'exit_plan_mode',
+      'todo_write',
+      'present',
+      'timeline_tasks',
+      'timeline_pull',
+      'timeline_tree',
+      'job_list',
+      'job_output',
+      'cordis_inspect',
+      'session_event_search',
+      'list_agents',
+      'get_goal',
+      'schedule_view',
+      'user_terminal_list',
+      'list_mcp_resources',
+    ]
+    for (const tool of exemptSamples) {
+      expect(READ_ONLY_TOOLS.has(tool)).toBe(true)
+      const decision = await preExecute(makeToolCall(tool), async () => ({ kind: 'allow' }))
+      expect(decision).toStrictEqual({ kind: 'allow' })
+    }
+    expect(fetchDecisions).not.toHaveBeenCalled()
+
+    for (const tool of ['bash', 'write', 'web_fetch', 'job_kill', 'schedule_edit']) {
+      expect(READ_ONLY_TOOLS.has(tool)).toBe(false)
+      const decision = await preExecute(makeToolCall(tool), async () => ({ kind: 'allow' }))
+      expect(decision).toStrictEqual({ kind: 'allow' })
+    }
+    expect(fetchDecisions).toHaveBeenCalledTimes(5)
+
+    // User-configured extra exempt tools take effect immediately after save.
+    const saved = await call('save', jsonRequest(`${BASE}/save`, { settings: { exemptTools: ['pmr.markdown'] } }))
+    expect(saved.status).toBe(200)
+    await expect(saved.json()).resolves.toMatchObject({ ok: true, settings: { exemptTools: ['pmr.markdown'] } })
+    const exempted = await preExecute(makeToolCall('pmr.markdown'), async () => ({ kind: 'allow' }))
+    expect(exempted).toStrictEqual({ kind: 'allow' })
+    expect(fetchDecisions).toHaveBeenCalledTimes(5)
+    const nonExemptPmr = await preExecute(makeToolCall('pmr.import_cdnjs_lib'), async () => ({ kind: 'allow' }))
+    expect(nonExemptPmr).toStrictEqual({ kind: 'allow' })
+    expect(fetchDecisions).toHaveBeenCalledTimes(6)
+  })
+
+  test('does not trust user-configured exemptTools while stored settings are invalid', async () => {
+    fs.writeFileSync(
+      path.join(profileDir, 'decision-review.settings.json'),
+      JSON.stringify({ tConf: 2, exemptTools: ['pmr.markdown'] }),
+    )
+    mount()
+    const fetchDecisions = spyOn(globalThis, 'fetch')
+    const preExecute = host.listeners.get('tools/pre-execute')
+    const session = makeSession('paused-exempt')
+    const events = session.snapshotEvents().map((event) => {
+      if (event.type === 'assistant/message') {
+        return {
+          ...event,
+          data: {
+            ...event.data,
+            message: { content: [{ type: 'tool-call', id: 'call-1', name: 'pmr.markdown', arguments: '{}' }] },
+          },
+        }
+      }
+      if (event.type === 'tool/call')
+        return { ...event, data: { ...event.data, name: 'pmr.markdown', arguments: '{}' } }
+      return event
+    })
+    const pmrSession = {
+      ...session,
+      snapshotEvents: () => events,
+      requestHeader: () => ({
+        config: { provider: 'fixture', model: 'fixture' },
+        tools: [{ name: 'pmr.markdown', description: 'PMR markdown', parameters: { type: 'object' } }],
+      }),
+    }
+    const blocked = await preExecute(makeExec(pmrSession, { name: 'pmr.markdown', arguments: {} }), async () => ({
+      kind: 'allow',
+    }))
+    expect(blocked).toMatchObject({ kind: 'deny' })
+    expect(fetchDecisions).not.toHaveBeenCalled()
   })
 })

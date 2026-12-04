@@ -769,4 +769,36 @@ describe('review trail', () => {
       cacheHitRate: null,
     })
   })
+
+  test('aggregates per-session review latency while skipping failures and settings_invalid entries', () => {
+    const trail = createReviewTrail(profileDir)
+    for (const ms of [400, 1200, 600, 800, 2000, 500, 700, 900, 1100, 650]) {
+      trail.record({ event: 'review', session: 's-speed', route: 'allow', ms })
+    }
+    trail.record({ event: 'review', session: 's-speed', route: 'fail', ms: 9999 })
+    trail.record({
+      event: 'review',
+      session: 's-speed',
+      route: 'final',
+      ms: 0,
+      decision: {
+        risk: 'high',
+        decision: 'deny',
+        reason: 'settings invalid',
+        why: { code: 'settings_invalid', problems: ['model missing'] },
+        final: true,
+      },
+    })
+    trail.record({ event: 'review', session: 's-speed', route: 'ask' })
+    expect(trail.stats('s-speed').latency).toStrictEqual({
+      calls: 10,
+      totalMs: 8850,
+      avgMs: 885,
+      p95Ms: 2000,
+      lastMs: 650,
+    })
+
+    trail.record({ event: 'review', session: 's-untimed', route: 'fail' })
+    expect(trail.stats('s-untimed').latency).toBeNull()
+  })
 })

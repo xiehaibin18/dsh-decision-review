@@ -1,6 +1,7 @@
 /** @jsxRuntime classic */
 import * as React from 'react'
 import {
+  EXEMPT_TOOL_MAX_COUNT,
   RULE_MAX_COUNT,
   THRESHOLDS,
   type ConfigResponse,
@@ -15,6 +16,7 @@ import { numericValue } from '../shared/decimal-number.js'
 import { reportError, type ApiError, type ReviewApi } from './api.js'
 import { ChoiceField } from './choice-field.js'
 import { SettingField, TechnicalDetails } from './components.js'
+import { formatExemptTools, parseExemptToolsInput } from './exempt-tools.js'
 import { settingsIssueText, type ResolveText, type Translate } from './messages.js'
 import { RulesEditor } from './rules-editor.js'
 import { draftRules, ruleData, validateRules, type DraftRule, type RuleChanges } from './rules.js'
@@ -27,8 +29,8 @@ import { Input } from './ui/input.js'
 import { PasswordInput } from './ui/password-input.js'
 
 type TextField = 'endpoint' | 'model'
-type DraftSettings = Omit<PublicSettings, 'rules' | 'timeoutMs' | Threshold> &
-  Record<Threshold, number | string> & { timeoutSeconds: string }
+type DraftSettings = Omit<PublicSettings, 'rules' | 'exemptTools' | 'timeoutMs' | Threshold> &
+  Record<Threshold, number | string> & { timeoutSeconds: string; exemptToolsInput: string }
 
 interface ConfigPanelProps {
   t: Translate
@@ -125,8 +127,14 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
   const parsedThresholds = parseThresholds(settings)
   const invalidThresholds = isDecisions ? THRESHOLDS.filter((field) => parsedThresholds[field] === null) : []
   const timeoutMs = parseTimeoutSeconds(settings.timeoutSeconds)
-  const invalidFieldNames = [...(timeoutMs === null ? [t('timeout.label')] : []), ...invalidThresholds]
+  const parsedExemptTools = parseExemptToolsInput(settings.exemptToolsInput)
+  const invalidFieldNames = [
+    ...(timeoutMs === null ? [t('timeout.label')] : []),
+    ...(!parsedExemptTools.ok ? [t('exempt.label')] : []),
+    ...invalidThresholds,
+  ]
   const timeoutError = showMissing && timeoutMs === null ? t('issue.timeout', TIMEOUT_SECONDS_RANGE) : null
+  const exemptToolsError = showMissing && !parsedExemptTools.ok ? settingsIssueText(t, parsedExemptTools.issue) : null
   const keyStatus = clearKey ? t('apikey.clear.pending') : settings.hasApiKey ? t('apikey.saved') : ''
   const { runtime } = initialConfig
   const runtimeState = !runtime ? 'runtime.pending' : runtime.accepting ? 'runtime.accepting' : 'runtime.closed'
@@ -173,7 +181,7 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
   function focusInvalidSetting(event: React.MouseEvent<HTMLButtonElement>) {
     const panel = event.currentTarget.closest('.decision-review-panel')
     const input = panel?.querySelector<HTMLInputElement>(
-      'input.decision-review-timeout[aria-invalid=true], input.decision-review-threshold-value[aria-invalid=true]',
+      'input.decision-review-timeout[aria-invalid=true], input.decision-review-exempt-tools[aria-invalid=true], input.decision-review-threshold-value[aria-invalid=true]',
     )
     const details = input?.closest('details')
     if (details) details.open = true
@@ -182,12 +190,12 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
 
   async function save() {
     if (saveRequest.current) return
-    if (!validation.valid || timeoutMs === null || invalidThresholds.length) {
+    if (!validation.valid || timeoutMs === null || !parsedExemptTools.ok || invalidThresholds.length) {
       setShowMissing(true)
       return
     }
     const startVersion = editVersion.current
-    const { hasApiKey, timeoutSeconds, ...fields } = settings
+    const { hasApiKey, timeoutSeconds, exemptToolsInput, ...fields } = settings
     const { tConf, tHighPred, tMedPred, tStrongPred, tAuth } = parsedThresholds
     const update: SettingsUpdate = {
       ...fields,
@@ -199,6 +207,7 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
       tAuth: tAuth ?? savedThresholds.tAuth,
       timeoutMs,
       rules: ruleData(validation.rules),
+      exemptTools: parsedExemptTools.tools,
     }
     if (apiKeyInput !== '') update.apiKey = apiKeyInput
     if (clearKey) update.clearApiKey = true
@@ -391,6 +400,24 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
             />
           )}
         </SettingField>
+        <hr className="decision-review-divider" />
+        <SettingField
+          label={t('exempt.label')}
+          hint={t('exempt.hint', { max: EXEMPT_TOOL_MAX_COUNT })}
+          error={exemptToolsError}
+        >
+          {(control) => (
+            <Input
+              {...control}
+              type="text"
+              value={settings.exemptToolsInput}
+              placeholder={t('exempt.placeholder')}
+              onValueChange={(value) => setField('exemptToolsInput', value)}
+              aria-invalid={exemptToolsError ? true : undefined}
+              className="decision-review-exempt-tools"
+            />
+          )}
+        </SettingField>
       </section>
 
       <RulesEditor
@@ -514,8 +541,12 @@ function RequestError({ t, error }: { t: Translate; error: ApiError }) {
   )
 }
 
-function draftSettings({ timeoutMs, ...fields }: Omit<PublicSettings, 'rules'>): DraftSettings {
-  return { ...fields, timeoutSeconds: formatTimeoutSeconds(timeoutMs) }
+function draftSettings({ timeoutMs, exemptTools, ...fields }: Omit<PublicSettings, 'rules'>): DraftSettings {
+  return {
+    ...fields,
+    timeoutSeconds: formatTimeoutSeconds(timeoutMs),
+    exemptToolsInput: formatExemptTools(exemptTools ?? []),
+  }
 }
 
 function formSnapshot(fields: DraftSettings, rules: DraftRule[], apiKeyInput: string, clearKey: boolean) {

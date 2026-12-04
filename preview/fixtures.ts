@@ -233,6 +233,7 @@ export function fixtureStats(scene: SceneId): ReviewStats {
         approvals: { asked: 0, allowed: 0, rejected: 0, cancelled: 0, unavailable: 0 },
         passRate: null,
         usage: null,
+        latency: null,
       }
     : {
         reviewed: 12,
@@ -249,6 +250,13 @@ export function fixtureStats(scene: SceneId): ReviewStats {
           cacheWriteTokens: 14800,
           outputTokens: 1200,
           cacheHitRate: 82,
+        },
+        latency: {
+          calls: 11,
+          totalMs: 9240,
+          avgMs: 840,
+          p95Ms: 1850,
+          lastMs: 620,
         },
       }
 }

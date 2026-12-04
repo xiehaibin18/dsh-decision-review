@@ -83,7 +83,7 @@ bun run pack
 bun run verify:package
 bun run verify:package --keep
 bun run verify:host --dsh /usr/local/bin/dsh dist
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.4.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.5.0.tgz
 ```
 
 `verify:package` 从当前 Git 源文件及尚未提交的新增源文件创建两个独立临时副本，不复制忽略的依赖、产物或配置文件；分别冻结安装、严格检查、构建并打包，比较 tarball SHA-256。它会把 `dist/` 复制到源码树之外，分别在空缓存目录中离线安装目录和 tarball，核对两者安装出的文件逐字节一致，并用隔离 Node 子进程分别验证导出、资源和关键生产行为。Bun 针对已安装产物重跑同一套回归。真实 React DOM 测试使用的 React/jsdom 仅为测试工具依赖，不进入生产消费目录。

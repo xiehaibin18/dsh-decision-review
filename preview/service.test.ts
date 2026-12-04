@@ -153,6 +153,7 @@ test('request abort cancels a delayed operation and empty stats remain empty', a
   expect(stats.reviewed).toBe(0)
   expect(stats.passRate).toBeNull()
   expect(stats.usage).toBeNull()
+  expect(stats.latency).toBeNull()
 })
 
 test('preview routes reject unknown scenes, cross-origin writes and wrong methods', async () => {

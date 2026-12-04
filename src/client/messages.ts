@@ -30,6 +30,10 @@ const en = {
   'model.label': 'Decisions model',
   'timeout.label': 'Request timeout (seconds)',
   'timeout.hint': 'Applies to both engines. Enter {min} to {max} seconds (up to 3 decimal places).',
+  'exempt.label': 'Extra exempt tools',
+  'exempt.hint':
+    'Exact tool names separated by commas or spaces (up to {max}). Matched calls skip both review engines with zero latency. Built-in read-only, prompt, and session-planning tools are already exempt.',
+  'exempt.placeholder': 'e.g. pmr.markdown, pmr.getStatus',
   'denialroute.label': 'When the reviewer denies a call',
   'denialroute.hint':
     'If approval is unavailable under the session policy, the call is denied. Calls allowed by the reviewer must still pass the host’s other permission checks.',
@@ -67,6 +71,7 @@ const en = {
   'problems.desc':
     'Calls that need review are blocked. Check the issues below and save valid settings to resume review.',
   'problems.rule_omitted': '{issue} The rule was omitted from the form.',
+  'problems.exempt_omitted': '{issue} The entry was omitted from the form.',
   'problems.details': 'Show settings issues',
   'issue.engine': 'Choose Decisions or Follow session as the review engine.',
   'issue.denial_route': 'Choose what should happen when the reviewer denies a call.',
@@ -79,6 +84,11 @@ const en = {
   'issue.rule_count': 'Rule {n} exceeds the limit of {max} rules.',
   'issue.rule_length': 'The condition in rule {n} must have at most {max} characters.',
   'issue.rule_total': 'Rule {n} brings the total length of all conditions above {max} characters.',
+  'issue.exempt_tools_list': 'Extra exempt tools must be provided as a list.',
+  'issue.exempt_tool_invalid': 'Exempt tool {n} must be a non-empty tool name without whitespace.',
+  'issue.exempt_tool_count': 'Exempt tool {n} exceeds the limit of {max} tools.',
+  'issue.exempt_tool_length': 'Exempt tool {n} must have at most {max} characters.',
+  'issue.exempt_tool_reserved': 'Exempt tool {n} cannot exempt the reserved run_code wrapper.',
   'issue.file_unreadable': 'The saved settings file could not be read. The form shows defaults.',
   'issue.file_json': 'The saved settings file is not valid JSON. The form shows defaults.',
   'issue.file_object': 'The saved settings file must contain a JSON object. The form shows defaults.',
@@ -152,6 +162,11 @@ const en = {
   'pill.usage.cacheRead': 'Cache read',
   'pill.usage.cacheWrite': 'Cache write',
   'pill.usage.output': 'Output',
+  'pill.latency.title': 'Review speed',
+  'pill.latency.total': 'Total review time: {time}',
+  'pill.latency.avg': 'Average',
+  'pill.latency.p95': 'P95',
+  'pill.latency.last': 'Latest',
   'approval.brand': 'Decision Review',
   'approval.ptc': 'PTC inner call',
   'approval.collapse': 'Collapse',
@@ -212,6 +227,10 @@ const zh = {
   'model.label': 'Decisions 模型',
   'timeout.label': '请求超时（秒）',
   'timeout.hint': '对两种引擎都生效。可输入 {min} 到 {max} 秒，最多三位小数。',
+  'exempt.label': '额外免审工具',
+  'exempt.hint':
+    '填写精确工具名，用逗号或空格分隔（最多 {max} 个）。命中后跳过两套评审引擎，零延迟放行。内置只读、提问和会话内规划工具已默认免审。',
+  'exempt.placeholder': '例如：pmr.markdown, pmr.getStatus',
   'denialroute.label': '评审拒绝调用时',
   'denialroute.hint': '会话策略不允许人工审批时，调用会被拒绝。评审放行后，仍须通过宿主的其他权限检查。',
   'denialroute.ask': '会话允许时转人工审批',
@@ -247,6 +266,7 @@ const zh = {
   'problems.title': '已保存的设置无效',
   'problems.desc': '需要评审的调用会被阻止。请检查下方问题，保存有效设置后即可恢复评审。',
   'problems.rule_omitted': '{issue} 表单未加载这条规则。',
+  'problems.exempt_omitted': '{issue} 表单未加载该条目。',
   'problems.details': '查看设置问题',
   'issue.engine': '请选择 Decisions 或「跟随会话」作为评审引擎。',
   'issue.denial_route': '请选择评审拒绝调用后的处理方式。',
@@ -259,6 +279,11 @@ const zh = {
   'issue.rule_count': '加入规则 {n} 会超出 {max} 条规则的上限。',
   'issue.rule_length': '规则 {n} 的匹配条件最多可包含 {max} 个字符。',
   'issue.rule_total': '加入规则 {n} 后，匹配条件的总长度会超过 {max} 个字符。',
+  'issue.exempt_tools_list': '额外免审工具必须以列表形式提供。',
+  'issue.exempt_tool_invalid': '免审工具 {n} 必须是非空且不含空白字符的工具名。',
+  'issue.exempt_tool_count': '加入免审工具 {n} 会超出 {max} 个工具的上限。',
+  'issue.exempt_tool_length': '免审工具 {n} 的名称最多可包含 {max} 个字符。',
+  'issue.exempt_tool_reserved': '免审工具 {n} 不能豁免保留的 run_code 包装器。',
   'issue.file_unreadable': '无法读取已保存的设置文件。表单显示的是默认值。',
   'issue.file_json': '已保存的设置文件不是有效的 JSON。表单显示的是默认值。',
   'issue.file_object': '已保存的设置文件必须包含一个 JSON 对象。表单显示的是默认值。',
@@ -331,6 +356,11 @@ const zh = {
   'pill.usage.cacheRead': '缓存读取',
   'pill.usage.cacheWrite': '缓存写入',
   'pill.usage.output': '输出',
+  'pill.latency.title': '评审速度',
+  'pill.latency.total': '累计评审耗时：{time}',
+  'pill.latency.avg': '平均耗时',
+  'pill.latency.p95': 'P95 耗时',
+  'pill.latency.last': '最近一次',
   'approval.brand': '决策评审',
   'approval.ptc': 'PTC 内层调用',
   'approval.collapse': '收起',
@@ -379,5 +409,7 @@ export type ResolveText = LocaleRuntime['resolveText']
 export function settingsIssueText(t: Translate, issue: SettingsIssue, stored = false): string {
   if (issue.code === 'timeout') return t('issue.timeout', TIMEOUT_SECONDS_RANGE)
   const message = t(`issue.${issue.code}`, issue.params)
-  return stored && issue.code.startsWith('rule_') ? t('problems.rule_omitted', { issue: message }) : message
+  if (stored && issue.code.startsWith('rule_')) return t('problems.rule_omitted', { issue: message })
+  if (stored && issue.code.startsWith('exempt_tool_')) return t('problems.exempt_omitted', { issue: message })
+  return message
 }

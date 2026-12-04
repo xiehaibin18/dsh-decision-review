@@ -83,7 +83,7 @@ describe('thresholds', () => {
     ['a nonnumeric string', 'abc'],
   ])('report %s in storage and keep the default', (_scenario, tAuth) => {
     const problems = []
-    expect(normalizeSettings({ tAuth }, { problems }).tAuth).toBe(0.7)
+    expect(normalizeSettings({ tAuth }, { problems }).tAuth).toBe(0.55)
     expect(problems).toHaveLength(1)
     expect(problems[0].detail).not.toContain('abc')
   })
@@ -149,5 +149,34 @@ describe('Decisions route fields', () => {
       { strict: true },
     )
     expect(settings).toMatchObject({ endpoint: 'http://localhost:4000/review?route=local', model: 'review/model-2' })
+  })
+})
+
+describe('exemptTools', () => {
+  test('trim and deduplicate valid tool names when saving', () => {
+    const settings = normalizeSettings(
+      { exemptTools: [' pmr.markdown ', 'pmr.getStatus', 'pmr.markdown'] },
+      { strict: true },
+    )
+    expect(settings.exemptTools).toStrictEqual(['pmr.markdown', 'pmr.getStatus'])
+  })
+
+  test.each([
+    ['a non-list value', 'pmr.markdown', /exemptTools must be a list/],
+    ['a blank entry', [' '], /without whitespace/],
+    ['an entry with internal whitespace', ['pmr markdown'], /without whitespace/],
+    ['the reserved run_code wrapper', ['run_code'], /reserved run_code/],
+    ['an overly long name', ['a'.repeat(129)], /longer than 128/],
+    ['more than 50 entries', Array.from({ length: 51 }, (_, i) => `tool_${i}`), /50-tool limit/],
+  ])('reject %s when saving', (_scenario, exemptTools, problem) => {
+    expect(() => normalizeSettings({ exemptTools }, { strict: true })).toThrow(problem)
+  })
+
+  test('drop bad stored entries and report the problem', () => {
+    const problems = []
+    const settings = normalizeSettings({ exemptTools: ['run_code', 'pmr.markdown'] }, { problems })
+    expect(settings.exemptTools).toStrictEqual(['pmr.markdown'])
+    expect(problems).toHaveLength(1)
+    expect(problems[0].issue).toEqual({ code: 'exempt_tool_reserved', params: { n: 1 } })
   })
 })

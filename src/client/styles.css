@@ -1072,6 +1072,7 @@
 
 .decision-review-stats-total,
 .decision-review-stats-usage-total,
+.decision-review-stats-latency-total,
 .decision-review-stats-list dd {
   flex: none;
   margin: 0;

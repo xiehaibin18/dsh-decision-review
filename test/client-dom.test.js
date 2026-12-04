@@ -201,6 +201,7 @@ describe('composer approval stats pill', () => {
       approvals: { asked: 0, allowed: 0, rejected: 0, cancelled: 0, unavailable: 0 },
       passRate: null,
       usage: null,
+      latency: null,
       ...overrides,
     })
   }
@@ -260,6 +261,7 @@ describe('composer approval stats pill', () => {
           failed: 1,
           passRate: 50,
           usage: null,
+          latency: null,
         }),
       )
       .mockResolvedValueOnce(
@@ -275,6 +277,13 @@ describe('composer approval stats pill', () => {
             cacheWriteTokens: 14800,
             outputTokens: 1200,
             cacheHitRate: 82,
+          },
+          latency: {
+            calls: 8,
+            totalMs: 6920,
+            avgMs: 865,
+            p95Ms: 1840,
+            lastMs: 620,
           },
         }),
       )
@@ -313,6 +322,8 @@ describe('composer approval stats pill', () => {
     expect(trigger().textContent).toBe('8 reviewed · 75% passed')
     expect(card()).not.toBeNull()
     expect(card().querySelector('.decision-review-stats-usage-total')?.textContent).toBe('129.6k')
+    expect(card().querySelector('.decision-review-stats-latency-total')?.textContent).toBe('6.9 s')
+    expect(card().querySelector('.decision-review-stats-latency-total')?.getAttribute('title')).toBe('6,920 ms')
     expect(metrics()).toEqual({
       'Auto-pass rate': '75%',
       'Auto-passed': '6',
@@ -324,6 +335,9 @@ describe('composer approval stats pill', () => {
       'Cache read': '105.2k',
       'Cache write': '14.8k',
       Output: '1.2k',
+      Average: '865 ms',
+      P95: '1.8 s',
+      Latest: '620 ms',
     })
 
     client.language = 'zh'
@@ -340,6 +354,9 @@ describe('composer approval stats pill', () => {
       缓存读取: '105.2k',
       缓存写入: '14.8k',
       输出: '1.2k',
+      平均耗时: '865 ms',
+      'P95 耗时': '1.8 s',
+      最近一次: '620 ms',
     })
 
     await client.unmount()

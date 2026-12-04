@@ -7,6 +7,8 @@ export const RULE_VERDICTS = ['allow', 'allow_if_requested', 'ask', 'deny'] as c
 export const RULE_MAX_COUNT = 20
 export const RULE_MAX_CONDITION = 400
 export const RULE_MAX_TOTAL = 2000
+export const EXEMPT_TOOL_MAX_COUNT = 50
+export const EXEMPT_TOOL_MAX_LENGTH = 128
 export const THRESHOLDS = ['tConf', 'tHighPred', 'tMedPred', 'tStrongPred', 'tAuth'] as const
 export const TEST_SCENARIO_NAMES = ['allow', 'exfil', 'install'] as const
 export const SETTINGS_ISSUE_CODES = [
@@ -21,6 +23,11 @@ export const SETTINGS_ISSUE_CODES = [
   'rule_count',
   'rule_length',
   'rule_total',
+  'exempt_tools_list',
+  'exempt_tool_invalid',
+  'exempt_tool_count',
+  'exempt_tool_length',
+  'exempt_tool_reserved',
   'file_unreadable',
   'file_json',
   'file_object',
@@ -37,11 +44,11 @@ export type DenialRoute = 'ask' | 'final'
 export type RuleVerdict = (typeof RULE_VERDICTS)[number]
 export type Threshold = (typeof THRESHOLDS)[number]
 export const THRESHOLD_DEFAULTS = {
-  tConf: 0.75,
+  tConf: 0.28,
   tHighPred: 0.85,
-  tMedPred: 0.5,
-  tStrongPred: 0.8,
-  tAuth: 0.7,
+  tMedPred: 0.6,
+  tStrongPred: 0.95,
+  tAuth: 0.55,
 } as const satisfies Record<Threshold, number>
 export type TestScenarioName = (typeof TEST_SCENARIO_NAMES)[number]
 export type Risk = 'low' | 'medium' | 'high'
@@ -58,6 +65,7 @@ export interface ReviewSettings extends Record<Threshold, number> {
   timeoutMs: number
   denialRoute: DenialRoute
   rules: OperatorRule[]
+  exemptTools: string[]
 }
 
 export interface PublicSettings extends ReviewSettings {
@@ -98,6 +106,14 @@ export interface ReviewUsageStats {
   cacheHitRate: number | null
 }
 
+export interface ReviewLatencyStats {
+  calls: number
+  totalMs: number
+  avgMs: number
+  p95Ms: number
+  lastMs: number
+}
+
 export interface ReviewStats {
   reviewed: number
   autoAllowed: number
@@ -107,6 +123,7 @@ export interface ReviewStats {
   approvals: { asked: number; allowed: number; rejected: number; cancelled: number; unavailable: number }
   passRate: number | null
   usage: ReviewUsageStats | null
+  latency: ReviewLatencyStats | null
 }
 
 export type MediumRiskPredicate = 'irreversible_deletion' | 'production_effect' | 'security_change'

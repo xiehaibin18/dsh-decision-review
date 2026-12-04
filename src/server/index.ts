@@ -48,8 +48,53 @@ const AUTO_PRESET = 'auto'
 const CORDIS_FIBER_ACTIVE = 2
 const CORDIS_ROOT = Symbol.for('cordis.root')
 const RUN_CODE_NAME = 'run_code'
-/** Structurally side-effect-free tools: never reviewed, always delegated. */
-const READ_ONLY_TOOLS = new Set(['read', 'read_image', 'grep', 'glob', 'skill'])
+/** Structurally side-effect-free read-only, UI, and session-local tools: never reviewed, always delegated. */
+export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  // Filesystem read-only discovery & skills
+  'read',
+  'read_image',
+  'grep',
+  'glob',
+  'skill',
+  // User interaction & session-local UI / planning state
+  'ask_user_question',
+  'exit_plan_mode',
+  'todo_write',
+  'present',
+  'timeline_tasks',
+  'timeline_pull',
+  'timeline_tree',
+  'timeline_read',
+  'timeline_reply',
+  // Read-only runtime, workspace, job, terminal, session, agent, goal, schedule, team & MCP resource inspection
+  'lsp',
+  'load_workspace_dependencies',
+  'cordis_inspect',
+  'job_list',
+  'job_output',
+  'terminal_list',
+  'terminal_read',
+  'user_terminal_list',
+  'user_terminal_read',
+  'list_agents',
+  'list_subagent_models',
+  'wait_agent',
+  'list_session',
+  'list_workspace',
+  'session_search',
+  'session_trace',
+  'session_event_search',
+  'session_event_read',
+  'session_event_trace',
+  'get_goal',
+  'schedule_list',
+  'schedule_view',
+  'list_mcp_resources',
+  'list_mcp_resource_templates',
+  'read_mcp_resource',
+  'team_task_get',
+  'team_task_list',
+])
 
 /** Resolve the active profile directory: the host's profile context first
  * (it names the profile this host actually runs), then an explicit
@@ -105,7 +150,10 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
   // Structurally read-only calls have no side effects to judge; keep the
   // shown-schema memory consistent for later history prefixes, then skip
   // the reviewer entirely (latency, tokens, and refusal ask-spam).
-  if (READ_ONLY_TOOLS.has(exec.name)) {
+  // User-configured `exemptTools` only apply while stored settings are healthy.
+  const isExemptTool =
+    READ_ONLY_TOOLS.has(exec.name) || (problems.length === 0 && settings.exemptTools.includes(exec.name))
+  if (isExemptTool) {
     const cwd = yield* fromAbortablePromise(
       (signal) => ctx.workingDirectory.ensure(agent, signal),
       (cause) => new WorkingDirectoryError({ cause }),

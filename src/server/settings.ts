@@ -1,5 +1,7 @@
 import fs from 'node:fs'
 import {
+  EXEMPT_TOOL_MAX_COUNT,
+  EXEMPT_TOOL_MAX_LENGTH,
   RULE_MAX_CONDITION,
   RULE_MAX_COUNT,
   RULE_MAX_TOTAL,
@@ -36,7 +38,7 @@ interface NormalizeOptions {
   problems: StoredProblem[]
 }
 
-type SettingsDefaults = Omit<Settings, 'rules'>
+type SettingsDefaults = Omit<Settings, 'rules' | 'exemptTools'>
 
 const SETTINGS_DEFAULTS: SettingsDefaults = {
   engine: 'decisions', // 'decisions' | 'session'
@@ -176,6 +178,73 @@ function normalizeRules(raw: unknown, strict: boolean, problems: StoredProblem[]
   return out
 }
 
+const RESERVED_EXEMPT_TOOL = 'run_code'
+
+type ExemptToolProblem = {
+  code: 'exempt_tool_invalid' | 'exempt_tool_count' | 'exempt_tool_length' | 'exempt_tool_reserved'
+  max?: number
+  detail: string
+}
+
+function normalizeExemptTool(item: unknown, count: number): string | ExemptToolProblem {
+  if (typeof item !== 'string') {
+    return { code: 'exempt_tool_invalid', detail: 'must be a non-empty tool name without whitespace' }
+  }
+  const name = item.trim()
+  if (name === '' || /[\s\p{Cc}]/u.test(name)) {
+    return { code: 'exempt_tool_invalid', detail: 'must be a non-empty tool name without whitespace' }
+  }
+  if (name === RESERVED_EXEMPT_TOOL) {
+    return { code: 'exempt_tool_reserved', detail: 'cannot exempt the reserved run_code wrapper' }
+  }
+  if (name.length > EXEMPT_TOOL_MAX_LENGTH) {
+    return {
+      code: 'exempt_tool_length',
+      max: EXEMPT_TOOL_MAX_LENGTH,
+      detail: `is longer than ${EXEMPT_TOOL_MAX_LENGTH} characters`,
+    }
+  }
+  if (count >= EXEMPT_TOOL_MAX_COUNT) {
+    return {
+      code: 'exempt_tool_count',
+      max: EXEMPT_TOOL_MAX_COUNT,
+      detail: `exceeds the ${EXEMPT_TOOL_MAX_COUNT}-tool limit`,
+    }
+  }
+  return name
+}
+
+/** Normalize user-configured extra exempt tool names. Strict mode rejects invalid
+ * entries; lenient mode drops them and reports a stored problem so review stays
+ * stopped until repaired. Duplicate valid names are deduplicated preserving order. */
+function normalizeExemptTools(raw: unknown, strict: boolean, problems: StoredProblem[]): string[] {
+  if (raw === undefined || raw === null) return []
+  if (!Array.isArray(raw)) {
+    const issue = { code: 'exempt_tools_list' } as const
+    if (strict) throw new SettingsValidationError({ issue, detail: 'decision-review: exemptTools must be a list' })
+    reportStoredProblem(problems, issue, 'stored exemptTools is not a list; all custom exempt tools were ignored')
+    return []
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  raw.forEach((item, position) => {
+    const entry = normalizeExemptTool(item, out.length)
+    if (typeof entry !== 'string') {
+      const n = position + 1
+      const issue: SettingsIssue = { code: entry.code, params: entry.max === undefined ? { n } : { n, max: entry.max } }
+      if (strict)
+        throw new SettingsValidationError({ issue, detail: `decision-review: exempt tool ${n} ${entry.detail}` })
+      reportStoredProblem(problems, issue, `stored exempt tool ${n} was dropped: it ${entry.detail}`)
+      return
+    }
+    if (!seen.has(entry)) {
+      seen.add(entry)
+      out.push(entry)
+    }
+  })
+  return out
+}
+
 /** Validate the request timeout: an integer the Abort timer accepts. */
 function normalizeTimeout(value: unknown, strict: boolean, problems: StoredProblem[]): number {
   if (value === undefined || value === null || value === '') return SETTINGS_DEFAULTS.timeoutMs
@@ -223,6 +292,7 @@ export function normalizeSettings(
     tStrongPred: num(src.tStrongPred, SETTINGS_DEFAULTS.tStrongPred, 'tStrongPred', mode),
     tAuth: num(src.tAuth, SETTINGS_DEFAULTS.tAuth, 'tAuth', mode),
     rules: normalizeRules(src.rules, strict, problems),
+    exemptTools: normalizeExemptTools(src.exemptTools, strict, problems),
   }
 }
 

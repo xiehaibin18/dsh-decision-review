@@ -27,7 +27,7 @@ describe('lenient normalization reports what it replaced', () => {
   test('falls back to the default threshold and lists the problem', () => {
     const problems = []
     const settings = normalizeSettings({ tConf: 1.1, tAuth: 'high' }, { problems })
-    expect(settings).toMatchObject({ tConf: 0.75, tAuth: 0.7 })
+    expect(settings).toMatchObject({ tConf: 0.28, tAuth: 0.55 })
     expect(problems).toHaveLength(2)
     expect(problems[0].issue).toEqual({ code: 'threshold', params: { field: 'tConf' } })
   })
@@ -89,7 +89,7 @@ describe('invalid stored settings', () => {
     expect(payload).toMatchObject({
       runtime: { paused: true },
       problems: [{ code: 'threshold', params: { field: 'tConf' } }],
-      settings: { tConf: 0.75, hasApiKey: true },
+      settings: { tConf: 0.28, hasApiKey: true },
     })
     expect(JSON.stringify(payload)).not.toContain(SECRET)
   })

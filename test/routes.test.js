@@ -163,6 +163,7 @@ describe('Connection routes', () => {
     expect(payload.reviewed).toBe(0)
     expect(payload.passRate).toBe(null)
     expect(payload.usage).toBe(null)
+    expect(payload.latency).toBe(null)
   })
 
   describe('smoke test', () => {

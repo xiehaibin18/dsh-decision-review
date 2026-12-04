@@ -1,6 +1,12 @@
 import fs from 'node:fs'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
-import type { ReviewDecision, ReviewEngine, ReviewStats, ReviewUsageStats } from '../shared/contracts.js'
+import type {
+  ReviewDecision,
+  ReviewEngine,
+  ReviewLatencyStats,
+  ReviewStats,
+  ReviewUsageStats,
+} from '../shared/contracts.js'
 import { isRecord } from './json.js'
 
 export type ReviewRoute = 'allow' | 'ask' | 'final' | 'fail'
@@ -30,7 +36,10 @@ export type TrailEntry =
     }
 
 type UsageBucket = Omit<ReviewUsageStats, 'cacheHitRate'>
-type SessionBucket = Omit<ReviewStats, 'passRate' | 'usage'> & { usage: UsageBucket }
+type SessionBucket = Omit<ReviewStats, 'passRate' | 'usage' | 'latency'> & {
+  usage: UsageBucket
+  latencies: number[]
+}
 
 const LOG_FILE = 'decision-review.log.jsonl'
 const LOG_ROTATE_BYTES = 8 * 1024 * 1024
@@ -44,6 +53,27 @@ function newSessionBucket(): SessionBucket {
     failed: 0,
     approvals: { asked: 0, allowed: 0, rejected: 0, cancelled: 0, unavailable: 0 },
     usage: { calls: 0, inputTokens: 0, cachedTokens: 0, cacheWriteTokens: 0, outputTokens: 0 },
+    latencies: [],
+  }
+}
+
+function isSettingsInvalidReview(entry: Record<string, unknown>): boolean {
+  return isRecord(entry.decision) && isRecord(entry.decision.why) && entry.decision.why.code === 'settings_invalid'
+}
+
+function summarizeLatency(samples: readonly number[]): ReviewLatencyStats | null {
+  const calls = samples.length
+  if (calls === 0) return null
+  let sum = 0
+  for (const ms of samples) sum += ms
+  const sorted = [...samples].sort((a, b) => a - b)
+  const p95Index = Math.min(calls - 1, Math.ceil(calls * 0.95) - 1)
+  return {
+    calls,
+    totalMs: Math.round(sum),
+    avgMs: Math.round(sum / calls),
+    p95Ms: Math.round(sorted[p95Index]),
+    lastMs: Math.round(samples[calls - 1]),
   }
 }
 
@@ -151,6 +181,10 @@ export function createReviewTrail(profileDirectory: string) {
           bucket.usage.cacheWriteTokens += usage.cacheWriteTokens
           bucket.usage.outputTokens += usage.outputTokens
         }
+        const ms = nonNegNumber(entry.ms)
+        if (ms !== null && entry.route !== 'fail' && !isSettingsInvalidReview(entry)) {
+          bucket.latencies.push(ms)
+        }
       } else if (entry.event === 'approval') {
         bucket.approvals.asked += 1
         if (entry.outcome === 'allowed-once') bucket.approvals.allowed += 1
@@ -192,6 +226,7 @@ export function createReviewTrail(profileDirectory: string) {
       approvals: { ...bucket.approvals },
       passRate,
       usage,
+      latency: summarizeLatency(bucket.latencies),
     }
   }
 

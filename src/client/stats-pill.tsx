@@ -73,6 +73,24 @@ function exactTokenTitle(count: number): string | undefined {
   return n >= 1_000 ? n.toLocaleString('en-US') : undefined
 }
 
+function formatDurationMs(ms: number): string {
+  const n = Math.max(0, Math.round(ms))
+  if (n < 1_000) return `${n} ms`
+  if (n < 59_950) return `${(n / 1_000).toFixed(1).replace(/\.0$/, '')} s`
+  const totalSeconds = Math.round(n / 1_000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  if (minutes < 60) return seconds > 0 ? `${minutes}m ${seconds}s` : `${minutes}m`
+  const hours = Math.floor(minutes / 60)
+  const remMinutes = minutes % 60
+  return remMinutes > 0 ? `${hours}h ${remMinutes}m` : `${hours}h`
+}
+
+function exactDurationTitle(ms: number): string | undefined {
+  const n = Math.max(0, Math.round(ms))
+  return n >= 1_000 ? `${n.toLocaleString('en-US')} ms` : undefined
+}
+
 function StatsDetails({ t, stats }: { t: Translate; stats: ReviewStats }) {
   const [container, setContainer] = React.useState<HTMLSpanElement | null>(null)
   const label =
@@ -100,6 +118,15 @@ function StatsDetails({ t, stats }: { t: Translate; stats: ReviewStats }) {
         [t('pill.usage.cacheRead'), formatTokenCount(usage.cachedTokens), exactTokenTitle(usage.cachedTokens)],
         [t('pill.usage.cacheWrite'), formatTokenCount(usage.cacheWriteTokens), exactTokenTitle(usage.cacheWriteTokens)],
         [t('pill.usage.output'), formatTokenCount(usage.outputTokens), exactTokenTitle(usage.outputTokens)],
+      ] as const)
+    : null
+  const latency = stats.latency ?? null
+  const totalLatencyText = latency ? formatDurationMs(latency.totalMs) : ''
+  const latencyMetrics = latency
+    ? ([
+        [t('pill.latency.avg'), formatDurationMs(latency.avgMs), exactDurationTitle(latency.avgMs)],
+        [t('pill.latency.p95'), formatDurationMs(latency.p95Ms), exactDurationTitle(latency.p95Ms)],
+        [t('pill.latency.last'), formatDurationMs(latency.lastMs), exactDurationTitle(latency.lastMs)],
       ] as const)
     : null
   return (
@@ -141,6 +168,28 @@ function StatsDetails({ t, stats }: { t: Translate; stats: ReviewStats }) {
               </div>
               <dl className="decision-review-stats-list">
                 {usageMetrics.map(([metricLabel, value, exact]) => (
+                  <div key={metricLabel}>
+                    <dt>{metricLabel}</dt>
+                    <dd title={exact}>{value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
+          {latency && latencyMetrics && (
+            <div className="decision-review-stats-section">
+              <div className="decision-review-stats-subheader">
+                <span>{t('pill.latency.title')}</span>
+                <span
+                  className="decision-review-stats-latency-total"
+                  aria-label={t('pill.latency.total', { time: totalLatencyText })}
+                  title={exactDurationTitle(latency.totalMs)}
+                >
+                  {totalLatencyText}
+                </span>
+              </div>
+              <dl className="decision-review-stats-list">
+                {latencyMetrics.map(([metricLabel, value, exact]) => (
                   <div key={metricLabel}>
                     <dt>{metricLabel}</dt>
                     <dd title={exact}>{value}</dd>

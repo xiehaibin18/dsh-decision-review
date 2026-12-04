@@ -8,12 +8,13 @@ const SERVER_SETTINGS = {
   model: 'model-a',
   timeoutMs: 60000,
   denialRoute: 'ask',
-  tConf: 0.75,
+  tConf: 0.28,
   tHighPred: 0.85,
-  tMedPred: 0.5,
-  tStrongPred: 0.8,
-  tAuth: 0.7,
+  tMedPred: 0.6,
+  tStrongPred: 0.95,
+  tAuth: 0.55,
   rules: [],
+  exemptTools: [],
   hasApiKey: true,
 }
 
@@ -480,7 +481,7 @@ describe('configuration panel', () => {
   })
 
   test.serial('five thresholds load and save exact numeric values without editing the sliders', async () => {
-    const values = { tConf: 0.7525, tHighPred: 0, tMedPred: 1, tStrongPred: 0.8, tAuth: 0.700001 }
+    const values = { tConf: 0.2825, tHighPred: 0, tMedPred: 1, tStrongPred: 0.95, tAuth: 0.550001 }
     serverSettings = { ...serverSettings, ...values }
     await render()
     expect(client.container.querySelectorAll('input[type="range"]')).toHaveLength(5)
@@ -492,31 +493,31 @@ describe('configuration panel', () => {
       expect(slider.getAttribute('aria-valuetext')).toBe(String(value))
       expect(slider.getAttribute('aria-valuetext')).toBe(String(value))
     }
-    expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.7525'])
+    expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.2825'])
     expect(thresholdFlags('tHighPred')).toEqual(['Default 0.85', 'Saved 0'])
-    expect(thresholdFlags('tMedPred')).toEqual(['Default 0.5', 'Saved 1'])
-    expect(thresholdFlags('tStrongPred')).toEqual(['Default / Saved 0.8'])
+    expect(thresholdFlags('tMedPred')).toEqual(['Default 0.6', 'Saved 1'])
+    expect(thresholdFlags('tStrongPred')).toEqual(['Default / Saved 0.95'])
     await click('save')
     expect(saveRequests()[0].body.settings).toMatchObject(values)
     await client.unmount()
     await render()
-    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.7525')
-    expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.7525'])
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.2825')
+    expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.2825'])
   })
 
   test.serial('restores an off-grid threshold with the exact editor after moving its slider', async () => {
-    serverSettings.tConf = 0.756
+    serverSettings.tConf = 0.286
     await render()
     await pressThreshold('tConf', 'ArrowRight')
     await pressThreshold('tConf', 'ArrowLeft')
-    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.75')
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.28')
     const input = client.container.querySelector('input[aria-label="tConf, exact value"]')
     expect(input).not.toBeNull()
-    await client.change(input, '0.756')
-    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.756')
+    await client.change(input, '0.286')
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.286')
     await click('save')
-    expect(saveRequests()[0].body.settings.tConf).toBe(0.756)
-    expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.756'])
+    expect(saveRequests()[0].body.settings.tConf).toBe(0.286)
+    expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.286'])
   })
 
   test.serial('announces invalid timeout beside Save without a request', async () => {
@@ -531,6 +532,21 @@ describe('configuration panel', () => {
     client.language = 'zh'
     await render()
     expect(notice.textContent).toContain('请求超时（秒）')
+  })
+
+  test.serial('saves deduplicated extra exempt tools and rejects run_code locally', async () => {
+    await render()
+    await change('exempt.label', 'pmr.markdown, pmr.getStatus  pmr.markdown')
+    await click('save')
+    expect(saveRequests()[0].body.settings.exemptTools).toEqual(['pmr.markdown', 'pmr.getStatus'])
+    expect(field('exempt.label').value).toBe('pmr.markdown, pmr.getStatus')
+
+    await change('exempt.label', 'pmr.markdown, run_code')
+    await click('save')
+    expect(saveRequests()).toHaveLength(1)
+    expect(field('exempt.label').getAttribute('aria-invalid')).toBe('true')
+    const notice = button('save').parentElement.querySelector('[role="alert"]')
+    expect(notice?.textContent).toContain('Extra exempt tools')
   })
 
   test.serial('can open a collapsed threshold and focus its invalid exact input from Save', async () => {
@@ -550,36 +566,36 @@ describe('configuration panel', () => {
 
   test.serial('threshold flags keep the saved value on failure and track the response during newer edits', async () => {
     await render()
-    expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.75'])
+    expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.28'])
     await pressThreshold('tConf', 'ArrowRight')
-    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.76')
-    expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.75'])
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.29')
+    expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.28'])
 
     saveError = 'Synthetic save rejection'
     await click('save')
     shown('save.error')
-    expect(saveRequests()[0].body.settings.tConf).toBe(0.76)
-    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.76')
-    expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.75'])
+    expect(saveRequests()[0].body.settings.tConf).toBe(0.29)
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.29')
+    expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.28'])
     saveError = undefined
 
     const { promise, resolve } = Promise.withResolvers()
     saveGate = promise
     try {
       await click('save')
-      expect(saveRequests()[1].body.settings.tConf).toBe(0.76)
+      expect(saveRequests()[1].body.settings.tConf).toBe(0.29)
       expect(button('saving').disabled).toBe(true)
       await pressThreshold('tConf', 'ArrowRight')
-      expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.77')
-      expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.75'])
+      expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.3')
+      expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.28'])
     } finally {
       await act(async () => resolve())
     }
-    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.77')
-    expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.76'])
+    expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.3')
+    expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.29'])
     await click('save')
-    expect(saveRequests()[2].body.settings.tConf).toBe(0.77)
-    expect(thresholdFlags('tConf')).toEqual(['Default 0.75', 'Saved 0.77'])
+    expect(saveRequests()[2].body.settings.tConf).toBe(0.3)
+    expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.3'])
   })
 
   test.serial('does not overwrite edits made while a save is in flight', async () => {
