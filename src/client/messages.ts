@@ -168,6 +168,11 @@ const en = {
   'pill.latency.p95': 'P95',
   'pill.latency.last': 'Latest',
   'approval.brand': 'Decision Review',
+  'approval.waiting': 'Waiting for approval',
+  'approval.submitting': 'Submitting decision…',
+  'approval.allowOnce': 'Allow once',
+  'approval.reject': 'Reject',
+  'approval.fallbackTitle': 'Approve {tool}?',
   'approval.ptc': 'PTC inner call',
   'approval.collapse': 'Collapse',
   'approval.expand': 'Expand',
@@ -200,6 +205,10 @@ const en = {
   'approval.metric.production_effect': 'Production effect',
   'approval.metric.security_change': 'Security change',
   'approval.metric.session_created_cleanup': 'Session-created cleanup',
+  'badge.active': 'Accepting reviews',
+  'badge.paused': 'Review paused',
+  'badge.invalid': 'Settings invalid',
+  'badge.closing': 'Closing',
 }
 
 type MessageKey = keyof typeof en
@@ -362,6 +371,11 @@ const zh = {
   'pill.latency.p95': 'P95 耗时',
   'pill.latency.last': '最近一次',
   'approval.brand': '决策评审',
+  'approval.waiting': '等待审批',
+  'approval.submitting': '正在提交决定…',
+  'approval.allowOnce': '允许一次',
+  'approval.reject': '拒绝',
+  'approval.fallbackTitle': '是否允许调用 {tool}？',
   'approval.ptc': 'PTC 内层调用',
   'approval.collapse': '收起',
   'approval.expand': '展开',
@@ -394,6 +408,10 @@ const zh = {
   'approval.metric.production_effect': '影响生产',
   'approval.metric.security_change': '安全敏感变更',
   'approval.metric.session_created_cleanup': '清理本会话创建对象',
+  'badge.active': '正在受理评审',
+  'badge.paused': '评审已暂停',
+  'badge.invalid': '设置无效',
+  'badge.closing': '正在关闭',
 } satisfies Record<MessageKey, string>
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {

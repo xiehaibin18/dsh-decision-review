@@ -2,8 +2,9 @@ import type { PreviewLanguage } from '@xiehaibin18/dsh-plugin-dev/appearance'
 import { useState } from 'react'
 import enMetadata from '../assets/locale/en.json'
 import zhMetadata from '../assets/locale/zh.json'
+import { ReviewDetailBadge } from '../src/client/detail-badge.js'
 import { ConfigPanel } from '../src/client/panel.js'
-import { PendingApprovalHost } from '../src/client/pending-approval-card.js'
+import { UnifiedApprovalComposer, type HostPendingApproval } from '../src/client/pending-approval-card.js'
 import { ApprovalStatsPill } from '../src/client/stats-pill.js'
 import { approvalCaseCallId, type ApprovalCaseId } from './fixtures.js'
 import type { ActiveSession } from './http.js'
@@ -127,7 +128,7 @@ export function HostPreview({
       <PluginDetail key={session?.id} visible={configVisible} session={session} language={language} reload={reload} />
       {slot === STATS_SLOT && <Conversation session={session} language={language} />}
       {slot === APPROVAL_SLOT && (
-        <ConversationApproval session={session} language={language} approvalCase={approvalCase} />
+        <ConversationApproval key={approvalCase} session={session} language={language} approvalCase={approvalCase} />
       )}
     </div>
   )
@@ -157,7 +158,28 @@ function PluginDetail({
             ‹　{text.plugins} / {meta.title}
           </div>
           <span className="preview-plugin-art" />
-          <div className="preview-plugin-title">{meta.title}</div>
+          <div className="preview-plugin-title">
+            {meta.title}
+            {session && (
+              <ReviewDetailBadge
+                key={reload}
+                t={locale.t}
+                api={session.api}
+                subject={{
+                  kind: 'row',
+                  pkg: {
+                    name: '@local/decision-review',
+                    installed: true,
+                    availability: 'profile',
+                    official: false,
+                    enabled: true,
+                    rows: [{ rowId: 'decision-review', moduleName: '@local/decision-review', enabled: true }],
+                  },
+                  row: { rowId: 'decision-review', moduleName: '@local/decision-review', enabled: true },
+                }}
+              />
+            )}
+          </div>
           <code>decision-review</code>
           <code>@local/decision-review</code>
           <p>{locale.t('panel.desc')}</p>
@@ -228,6 +250,20 @@ function ConversationApproval({
 }) {
   const text = HOST_TEXT[language]
   const { t, resolveText } = previewLocale(language)
+  const [outcome, setOutcome] = useState<'allowed-once' | 'rejected' | null>(null)
+  const callId = approvalCaseCallId(approvalCase)
+  const toolName = approvalCase === 'edit-delete' ? 'edit' : 'bash'
+  const approval: HostPendingApproval = {
+    kind: 'approval',
+    key: `preview-approval-${approvalCase}`,
+    toolName,
+    callId,
+    reason: `Auto review deferred tool "${toolName}" to the user: preview`,
+    answerable: outcome === null,
+    answer: async (decision) => {
+      setOutcome(decision)
+    },
+  }
 
   return (
     <section className="preview-conversation" aria-label={text.approval}>
@@ -243,28 +279,20 @@ function ConversationApproval({
         </div>
       </div>
       <div className="preview-composer-seat" data-composer-seat="">
-        <div style={{ display: 'none' }}>
-          {session && (
-            <PendingApprovalHost
-              t={t}
-              resolveText={resolveText}
-              sessionId={approvalCase}
-              api={session.api}
-              pendingApprovalKey={`preview-approval-${approvalCase}`}
-              pendingCallId={approvalCaseCallId(approvalCase)}
-            />
-          )}
-        </div>
-        <div className="preview-official-approval preview-context" aria-hidden="true" data-approval-key="preview">
-          <div className="preview-official-approval-head">
-            <strong>{text.approvalTitle}</strong>
-            <span>{text.approvalDesc}</span>
+        {session && (
+          <UnifiedApprovalComposer
+            t={t}
+            resolveText={resolveText}
+            sessionId={approvalCase}
+            api={session.api}
+            approval={approval}
+          />
+        )}
+        {outcome && (
+          <div className="preview-context" role="status" style={{ textAlign: 'center', fontSize: 12, padding: 6 }}>
+            {outcome === 'allowed-once' ? text.allowOnce : text.reject}
           </div>
-          <div className="preview-official-approval-actions">
-            <span className="preview-official-btn-primary">{text.allowOnce}</span>
-            <span className="preview-official-btn">{text.reject}</span>
-          </div>
-        </div>
+        )}
       </div>
     </section>
   )

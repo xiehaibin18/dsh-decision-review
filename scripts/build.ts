@@ -9,6 +9,9 @@ import { assertScopedStylesheet } from './check-stylesheet.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const staging = await mkdtemp(join(tmpdir(), 'decision-review-build-'))
+const UI_PRIMITIVES_PACKAGE = '@deepseek-ai/dsh-client-ui-primitives'
+const UI_PRIMITIVES_CLIENT = `${UI_PRIMITIVES_PACKAGE}/client`
+const CLIENT_EXTERNALS: readonly string[] = [...HOST_CLIENT_MODULES, UI_PRIMITIVES_CLIENT]
 const manifest = {
   name: sourceManifest.name,
   version: sourceManifest.version,
@@ -28,6 +31,7 @@ const manifest = {
       platform: 'web',
       immediately: true,
       inject: ['@deepseek-ai/dsh-client-ui-conversation'],
+      external: [UI_PRIMITIVES_PACKAGE],
     },
   },
 }
@@ -53,7 +57,7 @@ async function bundle(target: 'server' | 'client') {
       `--format=${target === 'server' ? 'esm' : 'cjs'}`,
       `--outfile=${output}`,
       `--metafile=${metafile}`,
-      ...(target === 'client' ? ['--production', ...HOST_CLIENT_MODULES.map((name) => `--external=${name}`)] : []),
+      ...(target === 'client' ? ['--production', ...CLIENT_EXTERNALS.map((name) => `--external=${name}`)] : []),
     ],
     { cwd: root, stdio: 'inherit' },
   )
@@ -68,9 +72,23 @@ async function bundle(target: 'server' | 'client') {
     if (target === 'client' && /node_modules\/(react|react-dom)(\/|$)/.test(filename)) {
       throw new Error(`Client must use the host React instance: ${filename}`)
     }
+    if (
+      target === 'client' &&
+      /node_modules\/(@deepseek-ai\/dsh-client-ui-primitives|shiki|@shikijs\/)(\/|$)/.test(filename)
+    ) {
+      throw new Error(`Client must reuse the host highlighter instead of bundling it: ${filename}`)
+    }
   }
   const text = await readFile(output, 'utf8')
-  assertRuntimeImports(text, target)
+  if (target === 'server') {
+    assertRuntimeImports(text, 'server')
+  } else {
+    for (const dependency of new Bun.Transpiler({ loader: 'js' }).scanImports(text)) {
+      if (!CLIENT_EXTERNALS.includes(dependency.path)) {
+        throw new Error(`Unexpected client runtime dependency: ${dependency.path}`)
+      }
+    }
+  }
   return text
 }
 

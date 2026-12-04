@@ -6,7 +6,9 @@ import * as jsxRuntime from 'react/jsx-runtime'
 
 export const CLIENT_ORIGIN = 'https://dsh.example.test'
 export const CONFIG_SLOT = 'plugins.row.config'
+export const BADGE_SLOT = 'plugins.detail.badge'
 export const STATS_SLOT = 'conversation.composer.dock'
+export const COMPOSER_SLOT = 'conversation.composer'
 
 const bundle = readFileSync(new URL('../dist/client.js', import.meta.url), 'utf8')
 
@@ -24,7 +26,23 @@ export function createClient(fetch) {
   ])
   Object.assign(globalThis, globals)
 
-  const sharedModules = { react: React, 'react/jsx-runtime': jsxRuntime }
+  const sharedModules = {
+    react: React,
+    'react/jsx-runtime': jsxRuntime,
+    '@deepseek-ai/dsh-client-ui-primitives/client': {
+      languageForPath(filePath) {
+        if (/\.(ya?ml)$/i.test(filePath)) return 'yaml'
+        if (/\.(tsx?|mts|cts)$/i.test(filePath)) return 'typescript'
+        if (/\.json$/i.test(filePath)) return 'json'
+        return undefined
+      },
+      useCodeHighlighter(language) {
+        if (!language) return () => undefined
+        return (code) =>
+          code.split('\n').map((line) => [{ text: line, style: { color: `var(--shiki-token-${language})` } }])
+      },
+    },
+  }
   const slots = new Map()
   let messages
   let language = 'en'
@@ -72,7 +90,7 @@ export function createClient(fetch) {
           inject: (_slot, setup) => setup(),
           register(meta, component) {
             expect(meta.locale).toBe('decision-review')
-            slots.set(meta.name, component)
+            slots.set(meta.name, { meta, component })
           },
         },
       })
@@ -109,13 +127,16 @@ export function createClient(fetch) {
       language = value
     },
     translate,
+    slotMeta(slot) {
+      return slots.get(slot)?.meta
+    },
     async render(slot, props) {
-      const component = slots.get(slot)
-      expect(component, `Missing registered slot: ${slot}`).toBeFunction()
+      const entry = slots.get(slot)
+      expect(entry?.component, `Missing registered slot: ${slot}`).toBeFunction()
       // React DOM checks for a browser when initializing its input event handling.
       const { createRoot } = await import('react-dom/client')
       root ??= createRoot(container)
-      await act(async () => root.render(React.createElement(component, { ...props, t: translate })))
+      await act(async () => root.render(React.createElement(entry.component, { ...props, t: translate })))
     },
     unmount,
     async dispose() {

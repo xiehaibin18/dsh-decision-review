@@ -1,6 +1,6 @@
 /** @jsxRuntime classic */
+import type { PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots/client'
 import * as React from 'react'
-import { createPortal } from 'react-dom'
 import {
   formatVisibleWorkdir,
   type DenialExplanation,
@@ -9,7 +9,9 @@ import {
   type PredicateName,
 } from '../shared/contracts.js'
 import type { ReviewApi } from './api.js'
+import { HighlightedCode } from './highlighted-code.js'
 import type { ResolveText, Translate } from './messages.js'
+import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 
 interface SignalRow {
@@ -152,14 +154,22 @@ function buildSignalRows(t: Translate, scores: PendingDecisionScores, why: Denia
   return rows.sort((a, b) => Number(b.triggered) - Number(a.triggered) || Number(b.notable) - Number(a.notable))
 }
 
+export interface ApprovalActionHandlers {
+  answered: boolean
+  onAllow: () => void
+  onReject: () => void
+  requestKey?: string
+}
+
 export interface PendingApprovalCardProps {
   t: Translate
   resolveText: ResolveText
   pending: PendingReview
+  actions?: ApprovalActionHandlers
 }
 
-/** Rich read-only review context card rendered directly above the host's official approval card. */
-export function PendingApprovalCard({ t, resolveText, pending }: PendingApprovalCardProps) {
+/** Unified Decision Review approval card rendered inside the conversation composer chain. */
+export function PendingApprovalCard({ t, resolveText, pending, actions }: PendingApprovalCardProps) {
   const [expanded, setExpanded] = React.useState(true)
   const [showAllScores, setShowAllScores] = React.useState(false)
 
@@ -179,157 +189,201 @@ export function PendingApprovalCard({ t, resolveText, pending }: PendingApproval
       className="decision-review-approval-card"
       data-risk={pending.risk}
       data-collapsed={collapsed || undefined}
+      data-approval-key={actions?.requestKey}
+      aria-busy={actions?.answered || undefined}
       aria-label={t('approval.brand')}
     >
-      <Collapsible open={expanded} onOpenChange={setExpanded}>
-        <header className="decision-review-approval-header">
-          <div className="decision-review-approval-identity">
-            <svg
-              aria-hidden="true"
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="decision-review-approval-shield"
-            >
-              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
-              <path d="M12 8v4" />
-              <path d="M12 16h.01" />
-            </svg>
-            <span className="decision-review-approval-brand">{t('approval.brand')}</span>
-            <span className="decision-review-approval-risk" data-risk={pending.risk}>
-              {t(`test.risk.${pending.risk}`)}
-            </span>
-            <code className="decision-review-approval-tool">{pending.tool}</code>
-            {pending.isPtcInner && <span className="decision-review-approval-ptc">{t('approval.ptc')}</span>}
-          </div>
-          <CollapsibleTrigger className="decision-review-approval-toggle">
-            <span>{t(collapsed ? 'approval.expand' : 'approval.collapse')}</span>
-            <svg
-              aria-hidden="true"
-              width="13"
-              height="13"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              className="decision-review-approval-chevron"
-            >
-              <path d="m6 9 6 6 6-6" />
-            </svg>
-          </CollapsibleTrigger>
-        </header>
+      {actions && (
+        <div className="decision-review-approval-strip">
+          <span
+            className="decision-review-approval-dot"
+            data-state={actions.answered ? 'submitting' : 'waiting'}
+            aria-hidden="true"
+          />
+          <span>{t(actions.answered ? 'approval.submitting' : 'approval.waiting')}</span>
+        </div>
+      )}
+      <div className="decision-review-approval-main">
+        <Collapsible open={expanded} onOpenChange={setExpanded}>
+          <header className="decision-review-approval-header">
+            <div className="decision-review-approval-identity">
+              <svg
+                aria-hidden="true"
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="decision-review-approval-shield"
+              >
+                <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+                <path d="M12 8v4" />
+                <path d="M12 16h.01" />
+              </svg>
+              <span className="decision-review-approval-brand">{t('approval.brand')}</span>
+              <span className="decision-review-approval-risk" data-risk={pending.risk}>
+                {t(`test.risk.${pending.risk}`)}
+              </span>
+              <code className="decision-review-approval-tool">{pending.tool}</code>
+              {pending.isPtcInner && <span className="decision-review-approval-ptc">{t('approval.ptc')}</span>}
+            </div>
+            <CollapsibleTrigger className="decision-review-approval-toggle">
+              <span>{t(collapsed ? 'approval.expand' : 'approval.collapse')}</span>
+              <svg
+                aria-hidden="true"
+                width="13"
+                height="13"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className="decision-review-approval-chevron"
+              >
+                <path d="m6 9 6 6 6-6" />
+              </svg>
+            </CollapsibleTrigger>
+          </header>
 
-        {collapsed && <p className="decision-review-approval-compact">{reason}</p>}
-        <CollapsiblePanel className="decision-review-approval-body">
-          {hasActionBody && (
-            <div className="decision-review-approval-block">
-              <div className="decision-review-approval-block-head">
-                <span className="decision-review-approval-block-title">{t('approval.action.title')}</span>
-                <span className="decision-review-approval-kind">{actionKindLabel}</span>
+          {collapsed && <p className="decision-review-approval-compact">{reason}</p>}
+          <CollapsiblePanel className="decision-review-approval-body">
+            {hasActionBody && (
+              <div className="decision-review-approval-block">
+                <div className="decision-review-approval-block-head">
+                  <span className="decision-review-approval-block-title">{t('approval.action.title')}</span>
+                  <span className="decision-review-approval-kind">{actionKindLabel}</span>
+                  {edit && (
+                    <span className="decision-review-approval-scope" data-scope={edit.replaceAll ? 'all' : 'single'}>
+                      {t(edit.replaceAll ? 'approval.edit.scope.all' : 'approval.edit.scope.single')}
+                    </span>
+                  )}
+                  {pending.action.meta?.chars !== undefined && (
+                    <span className="decision-review-approval-meta">
+                      {t('approval.action.chars', { count: pending.action.meta.chars })}
+                    </span>
+                  )}
+                </div>
+                {pending.action.target && (
+                  <div className="decision-review-approval-target">{pending.action.target}</div>
+                )}
+                {pending.action.workdir && (
+                  <div className="decision-review-approval-workdir">
+                    <span className="decision-review-approval-workdir-label">{t('approval.action.workdir')}</span>
+                    <code className="decision-review-approval-workdir-path">
+                      {formatVisibleWorkdir(pending.action.workdir)}
+                    </code>
+                  </div>
+                )}
                 {edit && (
-                  <span className="decision-review-approval-scope" data-scope={edit.replaceAll ? 'all' : 'single'}>
-                    {t(edit.replaceAll ? 'approval.edit.scope.all' : 'approval.edit.scope.single')}
-                  </span>
+                  <div className="decision-review-approval-edit">
+                    {edit.oldText !== undefined && (
+                      <div className="decision-review-approval-edit-pane" data-pane="old">
+                        <span className="decision-review-approval-edit-label">
+                          {t('approval.edit.old', { count: edit.oldChars ?? edit.oldText.length })}
+                        </span>
+                        <HighlightedCode
+                          code={edit.oldText}
+                          action={pending.action}
+                          className="decision-review-approval-code"
+                        />
+                      </div>
+                    )}
+                    {edit.newText !== undefined && (
+                      <div
+                        className="decision-review-approval-edit-pane"
+                        data-pane={edit.newText === '' ? 'delete' : 'new'}
+                      >
+                        {edit.newText === '' ? (
+                          <span className="decision-review-approval-edit-delete">{t('approval.edit.delete')}</span>
+                        ) : (
+                          <>
+                            <span className="decision-review-approval-edit-label">
+                              {t('approval.edit.new', { count: edit.newChars ?? edit.newText.length })}
+                            </span>
+                            <HighlightedCode
+                              code={edit.newText}
+                              action={pending.action}
+                              className="decision-review-approval-code"
+                            />
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
-                {pending.action.meta?.chars !== undefined && (
-                  <span className="decision-review-approval-meta">
-                    {t('approval.action.chars', { count: pending.action.meta.chars })}
-                  </span>
+                {pending.action.detail && (
+                  <HighlightedCode
+                    code={pending.action.detail}
+                    action={pending.action}
+                    className="decision-review-approval-code"
+                  />
                 )}
-              </div>
-              {pending.action.target && <div className="decision-review-approval-target">{pending.action.target}</div>}
-              {pending.action.workdir && (
-                <div className="decision-review-approval-workdir">
-                  <span className="decision-review-approval-workdir-label">{t('approval.action.workdir')}</span>
-                  <code className="decision-review-approval-workdir-path">
-                    {formatVisibleWorkdir(pending.action.workdir)}
-                  </code>
-                </div>
-              )}
-              {edit && (
-                <div className="decision-review-approval-edit">
-                  {edit.oldText !== undefined && (
-                    <div className="decision-review-approval-edit-pane" data-pane="old">
-                      <span className="decision-review-approval-edit-label">
-                        {t('approval.edit.old', { count: edit.oldChars ?? edit.oldText.length })}
-                      </span>
-                      <pre className="decision-review-approval-code">
-                        <code>{edit.oldText}</code>
-                      </pre>
-                    </div>
-                  )}
-                  {edit.newText !== undefined && (
-                    <div
-                      className="decision-review-approval-edit-pane"
-                      data-pane={edit.newText === '' ? 'delete' : 'new'}
-                    >
-                      {edit.newText === '' ? (
-                        <span className="decision-review-approval-edit-delete">{t('approval.edit.delete')}</span>
-                      ) : (
-                        <>
-                          <span className="decision-review-approval-edit-label">
-                            {t('approval.edit.new', { count: edit.newChars ?? edit.newText.length })}
-                          </span>
-                          <pre className="decision-review-approval-code">
-                            <code>{edit.newText}</code>
-                          </pre>
-                        </>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-              {pending.action.detail && (
-                <pre className="decision-review-approval-code">
-                  <code>{pending.action.detail}</code>
-                </pre>
-              )}
-            </div>
-          )}
-
-          <div className="decision-review-approval-block">
-            <div className="decision-review-approval-block-head">
-              <span className="decision-review-approval-block-title">{t('approval.reason.title')}</span>
-            </div>
-            <p className="decision-review-approval-reason">{reason}</p>
-            {rule && (
-              <div className="decision-review-approval-rule">
-                <span className="decision-review-approval-rule-tag">{t('approval.rule.label', { n: rule.rule })}</span>
-                <span className="decision-review-approval-rule-text">{rule.condition}</span>
               </div>
             )}
-          </div>
 
-          {allRows.length > 0 && (
             <div className="decision-review-approval-block">
               <div className="decision-review-approval-block-head">
-                <span className="decision-review-approval-block-title">{t('approval.scores.title')}</span>
-                {hasHiddenRows && (
-                  <button
-                    type="button"
-                    className="decision-review-approval-more"
-                    onClick={() => setShowAllScores((value) => !value)}
-                  >
-                    {showAllScores ? t('approval.scores.key') : t('approval.scores.all', { count: allRows.length })}
-                  </button>
-                )}
+                <span className="decision-review-approval-block-title">{t('approval.reason.title')}</span>
               </div>
-              <div className="decision-review-approval-signals">
-                {visibleRows.map((row) => (
-                  <SignalMeter key={row.key} t={t} row={row} />
-                ))}
-              </div>
+              <p className="decision-review-approval-reason">{reason}</p>
+              {rule && (
+                <div className="decision-review-approval-rule">
+                  <span className="decision-review-approval-rule-tag">
+                    {t('approval.rule.label', { n: rule.rule })}
+                  </span>
+                  <span className="decision-review-approval-rule-text">{rule.condition}</span>
+                </div>
+              )}
             </div>
-          )}
-        </CollapsiblePanel>
-      </Collapsible>
+
+            {allRows.length > 0 && (
+              <div className="decision-review-approval-block">
+                <div className="decision-review-approval-block-head">
+                  <span className="decision-review-approval-block-title">{t('approval.scores.title')}</span>
+                  {hasHiddenRows && (
+                    <button
+                      type="button"
+                      className="decision-review-approval-more"
+                      onClick={() => setShowAllScores((value) => !value)}
+                    >
+                      {showAllScores ? t('approval.scores.key') : t('approval.scores.all', { count: allRows.length })}
+                    </button>
+                  )}
+                </div>
+                <div className="decision-review-approval-signals">
+                  {visibleRows.map((row) => (
+                    <SignalMeter key={row.key} t={t} row={row} />
+                  ))}
+                </div>
+              </div>
+            )}
+          </CollapsiblePanel>
+        </Collapsible>
+        {actions && (
+          <div className="decision-review-approval-actions">
+            <Button
+              variant="outline"
+              className="decision-review-approval-reject"
+              disabled={actions.answered}
+              onClick={actions.onReject}
+            >
+              {t('approval.reject')}
+            </Button>
+            <Button
+              variant="default"
+              className="decision-review-approval-allow"
+              disabled={actions.answered}
+              onClick={actions.onAllow}
+            >
+              {t('approval.allowOnce')}
+            </Button>
+          </div>
+        )}
+      </div>
     </section>
   )
 }
@@ -384,13 +438,60 @@ function SignalMeter({ t, row }: { t: Translate; row: SignalRow }) {
   )
 }
 
-interface PendingApprovalHostProps {
+/** Prefix produced by `askUser` in `src/server/review-outcome.ts`. */
+const DECISION_REVIEW_REASON_PREFIX = 'Auto review deferred tool '
+
+export interface HostPendingApproval {
+  readonly kind: 'approval'
+  readonly key: string
+  readonly toolName: string
+  readonly callId?: string
+  readonly reason?: string
+  readonly displayReason?: { readonly en: string; readonly [locale: string]: string }
+  readonly answerable: boolean
+  answer(outcome: 'allowed-once' | 'rejected'): Promise<void>
+}
+
+export interface ApprovalCardFactoryInput {
+  requestKey: string
+  title: string
+  callId?: string
+  canAnswer: () => boolean
+  onAllow: () => Promise<void>
+  onReject: () => Promise<void>
+}
+
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
+  interface SlotFactoryMap {
+    'conversation.approval.card': {
+      scope: 'session'
+      props: ApprovalCardFactoryInput
+    }
+  }
+}
+
+export type ApprovalCardFactoryRenderer = PropsRenderFactories['renderFactorySlot']
+
+/** Structural selector matching host pending approvals originated by Decision Review. */
+export function selectDecisionReviewApproval(pendingInteraction: unknown): HostPendingApproval | null {
+  if (typeof pendingInteraction !== 'object' || pendingInteraction === null) return null
+  const candidate = pendingInteraction as Partial<HostPendingApproval>
+  if (candidate.kind !== 'approval') return null
+  if (typeof candidate.key !== 'string' || candidate.key === '') return null
+  if (typeof candidate.toolName !== 'string' || candidate.toolName === '') return null
+  if (typeof candidate.callId !== 'string' || candidate.callId === '') return null
+  if (typeof candidate.answer !== 'function') return null
+  if (typeof candidate.reason !== 'string' || !candidate.reason.startsWith(DECISION_REVIEW_REASON_PREFIX)) return null
+  return candidate as HostPendingApproval
+}
+
+export interface UnifiedApprovalComposerProps {
   t: Translate
   resolveText: ResolveText
   sessionId?: string
   api: ReviewApi
-  pendingApprovalKey?: string
-  pendingCallId?: string
+  approval: HostPendingApproval
+  renderFactorySlot?: ApprovalCardFactoryRenderer
 }
 
 interface LoadedPending {
@@ -400,31 +501,48 @@ interface LoadedPending {
 }
 
 /**
- * Portals the Decision Review explanation card into the surrounding `[data-composer-seat]`
- * flex column right above the host's official approval card whenever the host reports a
- * pending approval interaction whose `callId` matches this plugin's pending review.
+ * Renders one unified Decision Review approval card inside the host's `conversation.composer`
+ * chain (`priority: 0.5`), eliminating duplicate host approval text and DOM portaling.
+ * Falls back cleanly to the host's `conversation.approval.card` factory whenever pending
+ * review details are absent, mismatched, or still loading.
  */
-export function PendingApprovalHost({
+export function UnifiedApprovalComposer(props: UnifiedApprovalComposerProps) {
+  return <UnifiedApprovalFlow key={props.approval.key} {...props} />
+}
+
+function UnifiedApprovalFlow({
   t,
   resolveText,
   sessionId,
   api,
-  pendingApprovalKey,
-  pendingCallId,
-}: PendingApprovalHostProps) {
-  const [anchor, setAnchor] = React.useState<HTMLSpanElement | null>(null)
+  approval,
+  renderFactorySlot,
+}: UnifiedApprovalComposerProps) {
+  const callId = approval.callId
   const [loaded, setLoaded] = React.useState<LoadedPending | null>(null)
+  const [answered, setAnswered] = React.useState(false)
+  const waiting = React.useRef(false)
+  const active = React.useRef(true)
+  const composing = React.useRef(false)
+  const compositionEnded = React.useRef(false)
+
+  React.useEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
 
   React.useEffect(() => {
     setLoaded(null)
-    if (!sessionId || !pendingApprovalKey || !pendingCallId) return
+    if (!sessionId || !callId) return
     const controller = new AbortController()
     const { signal } = controller
-    api.getPending(sessionId, pendingCallId, signal).then(
+    api.getPending(sessionId, callId, signal).then(
       (result) => {
         if (signal.aborted) return
-        if (result && result.callId === pendingCallId) {
-          setLoaded({ key: pendingApprovalKey, callId: pendingCallId, review: result })
+        if (result && result.callId === callId) {
+          setLoaded({ key: approval.key, callId, review: result })
         } else {
           setLoaded(null)
         }
@@ -434,31 +552,156 @@ export function PendingApprovalHost({
       },
     )
     return () => controller.abort()
-  }, [api, sessionId, pendingApprovalKey, pendingCallId])
+  }, [api, sessionId, approval.key, callId])
 
-  if (!pendingApprovalKey || !pendingCallId) return null
+  const submit = (outcome: 'allowed-once' | 'rejected'): void => {
+    if (waiting.current || !approval.answerable) return
+    waiting.current = true
+    setAnswered(true)
+    void approval.answer(outcome).catch(() => {
+      if (!active.current || !approval.answerable) return
+      waiting.current = false
+      setAnswered(false)
+    })
+  }
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    const element = event.target instanceof Element ? event.target : null
+    if (
+      element === null ||
+      event.defaultPrevented ||
+      !event.currentTarget.contains(document.activeElement) ||
+      element.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]') !== null
+    ) {
+      return
+    }
+    if (event.key !== 'Enter' && event.key !== 'Escape') return
+    if (event.key === 'Enter' && element.closest('button, a[href], [role="button"]') !== null) return
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+    event.preventDefault()
+    event.stopPropagation()
+    if (
+      event.repeat ||
+      composing.current ||
+      compositionEnded.current ||
+      event.nativeEvent.isComposing ||
+      event.keyCode === 229
+    ) {
+      return
+    }
+    submit(event.key === 'Enter' ? 'allowed-once' : 'rejected')
+  }
 
   // Synchronous render-time binding check: never display a prior request's card even for one frame.
   const activePending =
-    loaded &&
-    loaded.key === pendingApprovalKey &&
-    loaded.callId === pendingCallId &&
-    loaded.review.callId === pendingCallId
+    loaded && loaded.key === approval.key && loaded.callId === callId && loaded.review.callId === callId
       ? loaded.review
       : null
 
-  const seat = anchor?.closest('[data-composer-seat]') ?? null
+  if (!activePending) {
+    const fallbackTitle =
+      approval.displayReason !== undefined
+        ? resolveText(approval.displayReason)
+        : (approval.reason ?? t('approval.fallbackTitle', { tool: approval.toolName }))
+    if (renderFactorySlot) {
+      return (
+        <>
+          {renderFactorySlot('conversation.approval.card', {
+            requestKey: approval.key,
+            title: fallbackTitle,
+            ...(callId === undefined ? {} : { callId }),
+            canAnswer: () => approval.answerable,
+            onAllow: () => approval.answer('allowed-once'),
+            onReject: () => approval.answer('rejected'),
+          })}
+        </>
+      )
+    }
+    return (
+      <div
+        className="decision-review-approval-composer"
+        tabIndex={-1}
+        onKeyDown={handleKeyDown}
+        onKeyUpCapture={() => {
+          compositionEnded.current = false
+        }}
+        onCompositionStartCapture={() => {
+          composing.current = true
+        }}
+        onCompositionEndCapture={() => {
+          composing.current = false
+          compositionEnded.current = true
+        }}
+      >
+        <section
+          className="decision-review-approval-card"
+          data-risk="medium"
+          data-approval-key={approval.key}
+          aria-busy={answered || undefined}
+          aria-label={t('approval.brand')}
+        >
+          <div className="decision-review-approval-strip">
+            <span
+              className="decision-review-approval-dot"
+              data-state={answered ? 'submitting' : 'waiting'}
+              aria-hidden="true"
+            />
+            <span>{t(answered ? 'approval.submitting' : 'approval.waiting')}</span>
+          </div>
+          <div className="decision-review-approval-main">
+            <p className="decision-review-approval-reason">{fallbackTitle}</p>
+            <div className="decision-review-approval-actions">
+              <Button
+                variant="outline"
+                className="decision-review-approval-reject"
+                disabled={answered}
+                onClick={() => submit('rejected')}
+              >
+                {t('approval.reject')}
+              </Button>
+              <Button
+                variant="default"
+                className="decision-review-approval-allow"
+                disabled={answered}
+                onClick={() => submit('allowed-once')}
+              >
+                {t('approval.allowOnce')}
+              </Button>
+            </div>
+          </div>
+        </section>
+      </div>
+    )
+  }
+
   return (
-    <>
-      <span ref={setAnchor} className="decision-review-approval-anchor" aria-hidden="true" />
-      {activePending && seat
-        ? createPortal(
-            <div className="decision-review-approval-slot">
-              <PendingApprovalCard key={activePending.callId} t={t} resolveText={resolveText} pending={activePending} />
-            </div>,
-            seat,
-          )
-        : null}
-    </>
+    <div
+      className="decision-review-approval-composer"
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      onKeyUpCapture={() => {
+        compositionEnded.current = false
+      }}
+      onCompositionStartCapture={() => {
+        composing.current = true
+      }}
+      onCompositionEndCapture={() => {
+        composing.current = false
+        compositionEnded.current = true
+      }}
+    >
+      <PendingApprovalCard
+        key={activePending.callId}
+        t={t}
+        resolveText={resolveText}
+        pending={activePending}
+        actions={{
+          answered,
+          requestKey: approval.key,
+          onAllow: () => submit('allowed-once'),
+          onReject: () => submit('rejected'),
+        }}
+      />
+    </div>
   )
 }

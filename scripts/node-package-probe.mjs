@@ -80,12 +80,18 @@ async function verifyClient() {
     },
   })
   assert.equal(registration.id, PACKAGE)
+  const allowedClientModules = [
+    '@deepseek-ai/dsh-client-ui-primitives/client',
+    'react',
+    'react-dom',
+    'react/jsx-runtime',
+  ]
   const requires = new Set()
   const client = registration.factory((name) => {
-    assert.ok(['react', 'react-dom', 'react/jsx-runtime'].includes(name), `Unexpected client dependency: ${name}`)
+    assert.ok(allowedClientModules.includes(name), `Unexpected client dependency: ${name}`)
     requires.add(name)
     if (name === 'react') {
-      // Base UI creates contexts and wrapper component definitions at module load time.
+      // Components create contexts and wrapper definitions at module load time.
       // Real behavior is exercised by the installed-byte React DOM tests and temporary DSH.
       return {
         createContext: () => ({}),
@@ -93,9 +99,15 @@ async function verifyClient() {
         memo: (component) => component,
       }
     }
+    if (name === '@deepseek-ai/dsh-client-ui-primitives/client') {
+      return {
+        languageForPath: () => undefined,
+        useCodeHighlighter: () => () => undefined,
+      }
+    }
     return {}
   })
-  assert.deepEqual([...requires].sort(), ['react', 'react-dom', 'react/jsx-runtime'])
+  assert.deepEqual([...requires].sort(), allowedClientModules)
   assert.deepEqual(Array.from(client.inject), ['slots', 'locale'])
   const slots = []
   let localeRegistered = false
@@ -125,7 +137,12 @@ async function verifyClient() {
   assert.match(styles[0].textContent, /\.dr\\:/)
   assertScopedStylesheet(styles[0].textContent)
   assert.equal(localeRegistered, true)
-  assert.deepEqual(slots, ['plugins.row.config', 'conversation.composer.dock'])
+  assert.deepEqual(slots, [
+    'plugins.row.config',
+    'plugins.detail.badge',
+    'conversation.composer.dock',
+    'conversation.composer',
+  ])
   dispose()
   assert.equal(styles.length, 0)
   assert.equal(localeRegistered, false)
