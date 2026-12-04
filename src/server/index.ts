@@ -7,24 +7,38 @@ import type { SessionStartSource } from '@deepseek-ai/dsh-agent'
 import type {} from '@deepseek-ai/dsh-app-boot'
 import type {} from '@deepseek-ai/dsh-permission-presets'
 import type { Session } from '@deepseek-ai/dsh-session'
-import type { PreToolDecision } from '@deepseek-ai/dsh-tools'
+import type { PreToolDecision, ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
-import { createDecisionDiagnostics, decisionsClassifyRisk } from './decisions-engine.js'
+import { Cause, Effect, Exit, ManagedRuntime, Result } from 'effect'
+import type { ReviewDecision } from '../shared/contracts.js'
+import { decisionsClassifyRiskEffect, decisionsMessages, toComposeInput, validateAnswers } from './decisions-engine.js'
+import { fromAbortablePromise, runTracked } from './effect-util.js'
+import { WorkingDirectoryError, type ReviewFailure } from './errors.js'
 import { isRecord } from './json.js'
-import { buildPendingReview, createPendingReviewStore } from './pending-store.js'
-import { AUTO_PRESENTATION, askUser, denied, failed, settingsInvalidDecision } from './review-outcome.js'
+import { buildPendingReview } from './pending-store.js'
+import { AUTO_PRESENTATION, askUser, denied, failed, humanWhy, settingsInvalidDecision } from './review-outcome.js'
 import { guarded, reviewRoutes } from './routes.js'
-import { sessionClassifyRisk } from './session-engine.js'
-import { loadSettings, SETTINGS_FILE } from './settings.js'
-import { snapshotAutoReview, type ShownSchemas } from './snapshot.js'
+import {
+  DecisionDiagnosticsService,
+  makePluginServicesLayer,
+  PendingReviewService,
+  ReviewRuntimeState,
+  ReviewTrailService,
+  SettingsStore,
+  type PluginServices,
+} from './services.js'
+import { readDecision, sessionClassifyRiskEffect } from './session-engine.js'
+import { normalizeSettings, SETTINGS_FILE } from './settings.js'
+import { snapshotAutoReview } from './snapshot.js'
 import { createReviewTrail, type ReviewRoute } from './trail.js'
+import { composeDecision } from './verdict.js'
 
-export { decisionsMessages, toComposeInput, validateAnswers } from './decisions-engine.js'
-export { humanWhy } from './review-outcome.js'
-export { readDecision } from './session-engine.js'
-export { normalizeSettings } from './settings.js'
-export { createReviewTrail } from './trail.js'
-export { composeDecision } from './verdict.js'
+export { decisionsMessages, toComposeInput, validateAnswers }
+export { humanWhy }
+export { readDecision }
+export { normalizeSettings }
+export { createReviewTrail }
+export { composeDecision }
 
 export const name = 'decision-review'
 export const inject = ['approval', 'llm', 'permissionPresets', 'sessions', 'tools', 'workingDirectory']
@@ -50,11 +64,6 @@ function resolveProfileDir(ctx: Context): string {
   return dir
 }
 
-/** Read live abort state across awaits without relying on stale narrowing. */
-function isAborted(signal: AbortSignal): boolean {
-  return signal.aborted
-}
-
 function isUnchosenMainSession(session: Session, source: SessionStartSource): boolean {
   const { origin, parentSession, isSeeded } = session.header
   return source === 'startup' && origin !== 'subagent' && parentSession === undefined && !isSeeded && session.seq === 0
@@ -66,34 +75,169 @@ function cordisRootFiberState(ctx: Context): number | undefined {
   return isRecord(root) && isRecord(root.fiber) && typeof root.fiber.state === 'number' ? root.fiber.state : undefined
 }
 
+interface EngineReviewOutput {
+  readonly decision: ReviewDecision
+  readonly telemetry: {
+    readonly ms: number
+    readonly answers: unknown
+    readonly usage: unknown
+  }
+}
+
+const evaluatePreExecute = Effect.fnUntraced(function* (
+  ctx: Context,
+  exec: ToolExecution,
+  next: () => Promise<PreToolDecision>,
+): Effect.fn.Return<PreToolDecision, never, PluginServices> {
+  const agent = exec.agent
+  if (agent === undefined) {
+    return yield* Effect.promise(next)
+  }
+  const store = yield* SettingsStore
+  const trail = yield* ReviewTrailService
+  const pending = yield* PendingReviewService
+  const diagnostics = yield* DecisionDiagnosticsService
+  const state = yield* ReviewRuntimeState
+
+  const { settings, problems } = yield* store.snapshot
+  const shown = state.shownSchemasFor(agent.session)
+
+  // Structurally read-only calls have no side effects to judge; keep the
+  // shown-schema memory consistent for later history prefixes, then skip
+  // the reviewer entirely (latency, tokens, and refusal ask-spam).
+  if (READ_ONLY_TOOLS.has(exec.name)) {
+    const cwd = yield* fromAbortablePromise(
+      (signal) => ctx.workingDirectory.ensure(agent, signal),
+      (cause) => new WorkingDirectoryError({ cause }),
+      { signal: exec.signal },
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          yield* trail.record({
+            event: 'review',
+            session: agent.session.id,
+            engine: settings.engine,
+            tool: exec.name,
+            callId: exec.callId,
+            route: 'fail',
+            error: error.message,
+          })
+          return null
+        }),
+      ),
+    )
+    if (cwd === null) return failed(exec, new Error('decision-review: working directory lookup failed'))
+    const snapshot = snapshotAutoReview(agent, exec, cwd, shown)
+    shown.set(snapshot.pending.key, snapshot.pending.schema)
+    return yield* Effect.promise(next)
+  }
+
+  // Invalid stored settings stop review: nothing is allowed on the
+  // strength of values that were replaced by defaults, and nothing can be
+  // sent to the user either (see settingsInvalidDecision).
+  const classify: Effect.Effect<EngineReviewOutput, ReviewFailure> =
+    problems.length > 0
+      ? Effect.succeed({
+          decision: settingsInvalidDecision(problems.map(({ detail }) => detail)),
+          telemetry: { ms: 0, answers: null, usage: null },
+        })
+      : settings.engine === 'session'
+        ? sessionClassifyRiskEffect(ctx, agent, exec, exec.signal, shown, settings)
+        : decisionsClassifyRiskEffect(ctx, agent, exec, exec.signal, shown, settings, diagnostics)
+
+  const reviewResult = yield* Effect.result(classify)
+
+  if (!state.isAccepting()) return { kind: 'cancel' }
+  if (Result.isFailure(reviewResult)) {
+    const error = reviewResult.failure
+    yield* trail.record({
+      event: 'review',
+      session: agent.session.id,
+      engine: settings.engine,
+      tool: exec.name,
+      callId: exec.callId,
+      route: 'fail',
+      error: error.message,
+    })
+    return failed(exec, error)
+  }
+
+  const { decision, telemetry } = reviewResult.success
+  const record = (route: ReviewRoute, downstreamKind?: PreToolDecision['kind']) =>
+    trail.record({
+      event: 'review',
+      session: agent.session.id,
+      engine: settings.engine,
+      tool: exec.name,
+      callId: exec.callId,
+      route,
+      ms: telemetry.ms,
+      decision,
+      answers: telemetry.answers,
+      usage: telemetry.usage,
+      ...(downstreamKind === undefined ? {} : { downstream: downstreamKind }),
+    })
+
+  if (decision.decision === 'deny') {
+    // Denial routing: 'final' always closes here (reason feeds back to the
+    // model, which may adapt); 'ask' defers to the session approval policy
+    // — ask sessions prompt the user, never sessions final-deny. A matched
+    // operator deny rule (`hardDeny`) and a decision made without trusted
+    // settings (`final`) always close here, whatever else was found.
+    const routeFinal =
+      settings.denialRoute === 'final' ||
+      ctx.approval.overrideOf(agent.session) === 'never' ||
+      decision.hardDeny !== undefined ||
+      decision.final === true
+    if (routeFinal) {
+      yield* record('final')
+      return denied(exec, decision.reason)
+    }
+  }
+
+  const downstream = yield* Effect.promise(next)
+  if (!state.isAccepting()) return { kind: 'cancel' }
+  // The trail records outcomes: a call another layer denied or deferred
+  // is not an auto-pass, whatever the reviewer's own verdict was.
+  if (downstream.kind !== 'allow') {
+    yield* record(downstream.kind === 'ask' ? 'ask' : 'final', downstream.kind)
+    return downstream
+  }
+  if (decision.decision === 'allow') {
+    yield* record('allow')
+    return downstream
+  }
+  yield* record('ask')
+  if (!exec.signal.aborted) {
+    yield* pending.stage(agent.session.id, buildPendingReview(exec, decision, telemetry.answers, settings))
+    exec.signal.addEventListener(
+      'abort',
+      () => {
+        Effect.runSync(pending.clear(agent.session.id, exec.callId))
+      },
+      { once: true },
+    )
+  }
+  return askUser(exec, decision)
+})
+
 export function apply(ctx: Context): void {
   const permissionPresets = ctx.permissionPresets
   const profileDirectory = resolveProfileDir(ctx)
   const settingsPath = `${profileDirectory}/${SETTINGS_FILE}`
-  const trail = createReviewTrail(profileDirectory)
-  const pendingStore = createPendingReviewStore()
-  // `problems` lists stored values that had to be replaced; while it is not
-  // empty, review is stopped and calls that need it are denied (see the pre-execute listener).
-  const holder = loadSettings(settingsPath)
-  let accepting = true
-  const active = new Set<Promise<void>>()
-  const lifecycle = new AbortController()
-  const decisionDiagnostics = createDecisionDiagnostics(
-    process.env.DSH_DECISIONS_CACHE_DIAGNOSTICS === '1'
-      ? (session, callId, diagnostic) =>
-          trail.record({ event: 'decisions-cache-diagnostic', session, callId, diagnostic })
-      : undefined,
+  const runtime = ManagedRuntime.make(makePluginServicesLayer(profileDirectory, settingsPath))
+  const { holder, state, pending, trail } = runtime.runSync(
+    Effect.gen(function* () {
+      const store = yield* SettingsStore
+      return {
+        holder: yield* store.snapshot,
+        state: yield* ReviewRuntimeState,
+        pending: yield* PendingReviewService,
+        trail: yield* ReviewTrailService,
+      }
+    }),
   )
-  const shownBySession = new WeakMap<Session, ShownSchemas>()
-
-  const routes = reviewRoutes(
-    settingsPath,
-    holder,
-    trail,
-    () => ({ accepting, active: active.size }),
-    lifecycle,
-    pendingStore,
-  )
+  const routes = reviewRoutes()
 
   ctx.effect(function* () {
     const stopListener = ctx.on(
@@ -102,115 +246,12 @@ export function apply(ctx: Context): void {
         const agent = exec.agent
         if (agent === undefined || (exec.parent === undefined && exec.name === RUN_CODE_NAME)) return next()
         if (permissionPresets.current(agent.session) !== AUTO_PRESET) return next()
-        if (!accepting || lifecycle.signal.aborted) return { kind: 'cancel' }
+        if (!state.isAccepting()) return { kind: 'cancel' }
 
-        const completed = Promise.withResolvers<void>()
-        active.add(completed.promise)
-        try {
-          const { settings, problems } = holder
-          const signal = AbortSignal.any([exec.signal, lifecycle.signal])
-          let shown = shownBySession.get(agent.session)
-          if (shown === undefined) {
-            shown = new Map()
-            shownBySession.set(agent.session, shown)
-          }
-          // Structurally read-only calls have no side effects to judge; keep the
-          // shown-schema memory consistent for later history prefixes, then skip
-          // the reviewer entirely (latency, tokens, and refusal ask-spam).
-          if (READ_ONLY_TOOLS.has(exec.name)) {
-            const cwd = await ctx.workingDirectory.ensure(agent, signal)
-            const snapshot = snapshotAutoReview(agent, exec, cwd, shown)
-            shown.set(snapshot.pending.key, snapshot.pending.schema)
-            return next()
-          }
-          // Invalid stored settings stop review: nothing is allowed on the
-          // strength of values that were replaced by defaults, and nothing can be
-          // sent to the user either (see settingsInvalidDecision).
-          const review =
-            problems.length > 0
-              ? {
-                  ok: true as const,
-                  value: {
-                    decision: settingsInvalidDecision(problems.map(({ detail }) => detail)),
-                    telemetry: { ms: 0, answers: null, usage: null },
-                  },
-                }
-              : await (
-                  settings.engine === 'session'
-                    ? sessionClassifyRisk(ctx, agent, exec, signal, shown, settings)
-                    : decisionsClassifyRisk(ctx, agent, exec, signal, shown, settings, decisionDiagnostics)
-                ).then(
-                  (value) => ({ ok: true as const, value }),
-                  (error: unknown) => ({ ok: false as const, error }),
-                )
-          if (isAborted(lifecycle.signal)) return { kind: 'cancel' }
-          if (!review.ok) {
-            trail.record({
-              event: 'review',
-              session: agent.session.id,
-              engine: settings.engine,
-              tool: exec.name,
-              callId: exec.callId,
-              route: 'fail',
-              error: review.error instanceof Error ? review.error.message : String(review.error),
-            })
-            return failed(exec, review.error)
-          }
-          const { decision, telemetry } = review.value
-          const record = (route: ReviewRoute, downstreamKind?: PreToolDecision['kind']) =>
-            trail.record({
-              event: 'review',
-              session: agent.session.id,
-              engine: settings.engine,
-              tool: exec.name,
-              callId: exec.callId,
-              route,
-              ms: telemetry.ms,
-              decision,
-              answers: telemetry.answers,
-              usage: telemetry.usage,
-              ...(downstreamKind === undefined ? {} : { downstream: downstreamKind }),
-            })
-          if (decision.decision === 'deny') {
-            // Denial routing: 'final' always closes here (reason feeds back to the
-            // model, which may adapt); 'ask' defers to the session approval policy
-            // — ask sessions prompt the user, never sessions final-deny. A matched
-            // operator deny rule (`hardDeny`) and a decision made without trusted
-            // settings (`final`) always close here, whatever else was found.
-            const routeFinal =
-              settings.denialRoute === 'final' ||
-              ctx.approval.overrideOf(agent.session) === 'never' ||
-              decision.hardDeny !== undefined ||
-              decision.final === true
-            if (routeFinal) {
-              record('final')
-              return denied(exec, decision.reason)
-            }
-          }
-          const downstream = await next()
-          if (isAborted(lifecycle.signal)) return { kind: 'cancel' }
-          // The trail records outcomes: a call another layer denied or deferred
-          // is not an auto-pass, whatever the reviewer's own verdict was.
-          if (downstream.kind !== 'allow') {
-            record(downstream.kind === 'ask' ? 'ask' : 'final', downstream.kind)
-            return downstream
-          }
-          if (decision.decision === 'allow') {
-            record('allow')
-            return downstream
-          }
-          record('ask')
-          if (!exec.signal.aborted) {
-            pendingStore.stage(agent.session.id, buildPendingReview(exec, decision, telemetry.answers, settings))
-            exec.signal.addEventListener('abort', () => pendingStore.clear(agent.session.id, exec.callId), {
-              once: true,
-            })
-          }
-          return askUser(exec, decision)
-        } finally {
-          active.delete(completed.promise)
-          completed.resolve()
-        }
+        const exit = await runtime.runPromiseExit(runTracked(state.reviewFibers, evaluatePreExecute(ctx, exec, next)))
+        if (Exit.isSuccess(exit)) return exit.value
+        if (Cause.hasInterruptsOnly(exit.cause) || !state.isAccepting()) return { kind: 'cancel' }
+        return failed(exec, Cause.squash(exit.cause))
       },
       { prepend: true },
     )
@@ -222,7 +263,7 @@ export function apply(ctx: Context): void {
       presentation: typeof AUTO_PRESENTATION,
     ) => ReturnType<typeof permissionPresets.registerAuto> = permissionPresets.registerAuto.bind(permissionPresets)
     const stopContribution = registerAuto(() => {
-      if (!accepting) throw new Error('decision-review: integration is closing')
+      if (!state.isAccepting()) throw new Error('decision-review: integration is closing')
     }, AUTO_PRESENTATION)
     yield stopContribution
 
@@ -233,7 +274,7 @@ export function apply(ctx: Context): void {
     yield ctx.on(
       'agent/created',
       ({ agent, source, signal }) => {
-        if (!accepting || signal?.aborted || !isUnchosenMainSession(agent.session, source)) return
+        if (!state.isAccepting() || signal?.aborted || !isUnchosenMainSession(agent.session, source)) return
         permissionPresets.set(agent.session, AUTO_PRESET)
       },
       { prepend: true },
@@ -242,7 +283,7 @@ export function apply(ctx: Context): void {
     // Drop any staged review if the call finishes without entering `approval/request`
     // (for example, when the host's effective approval policy is `never`).
     yield ctx.on('tools/result', (exec) => {
-      if (exec.agent) pendingStore.clear(exec.agent.session.id, exec.callId)
+      if (exec.agent) Effect.runSync(pending.clear(exec.agent.session.id, exec.callId))
     })
 
     // Prepend ahead of host/remote approval answerers so a staged review is
@@ -254,19 +295,21 @@ export function apply(ctx: Context): void {
         const callId = req.callId
         let clearPending: (() => void) | undefined
         if (callId !== undefined) {
-          clearPending = () => pendingStore.clear(req.agent.session.id, callId)
-          pendingStore.activate(req.agent.session.id, callId)
+          clearPending = () => Effect.runSync(pending.clear(req.agent.session.id, callId))
+          Effect.runSync(pending.activate(req.agent.session.id, callId))
           req.signal?.addEventListener('abort', clearPending, { once: true })
         }
         try {
           const outcome = await next()
-          trail.record({
-            event: 'approval',
-            session: String(req.agent.session.id).replace(/^session-/, ''),
-            tool: req.toolName,
-            callId: req.callId,
-            outcome,
-          })
+          Effect.runSync(
+            trail.record({
+              event: 'approval',
+              session: String(req.agent.session.id).replace(/^session-/, ''),
+              tool: req.toolName,
+              callId: req.callId,
+              outcome,
+            }),
+          )
           return outcome
         } finally {
           if (clearPending !== undefined) {
@@ -279,7 +322,7 @@ export function apply(ctx: Context): void {
     )
 
     yield async () => {
-      accepting = false
+      state.stopAccepting()
       try {
         // Root unload begins before child cleanup; only live plugin removal changes Session policy.
         if (cordisRootFiberState(ctx) === CORDIS_FIBER_ACTIVE) {
@@ -289,9 +332,8 @@ export function apply(ctx: Context): void {
           }
         }
       } finally {
-        pendingStore.clearAll()
-        lifecycle.abort(new Error('decision-review integration disposed'))
-        await Promise.allSettled([...active])
+        Effect.runSync(pending.clearAll)
+        await runtime.dispose()
       }
     }
   }, 'decision-review lifecycle')
@@ -306,7 +348,7 @@ export function apply(ctx: Context): void {
             path: route.path,
             methods: route.methods,
             requestBody: 'buffered',
-            fetch: guarded(route.handle),
+            fetch: guarded(runtime, route.handle),
           }),
         `decision-review: ${route.path}`,
       )

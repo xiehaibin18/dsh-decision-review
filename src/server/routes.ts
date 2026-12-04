@@ -1,48 +1,32 @@
-import fs from 'node:fs'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
+import { Cause, Effect, Exit, type ManagedRuntime } from 'effect'
 import {
   API_BASE,
   TEST_SCENARIO_NAMES,
   type ConfigResponse,
   type PendingReviewResponse,
   type SaveResponse,
-  type SettingsIssue,
   type TestResponse,
   type TestResult,
   type TestScenarioName,
 } from '../shared/contracts.js'
-import { decisionsBody, decisionsMessages, requestDecisions, toComposeInput } from './decisions-engine.js'
-import { errorCode, isRecord } from './json.js'
-import type { PendingReviewStore } from './pending-store.js'
+import { decisionsBody, decisionsMessages, requestDecisionsEffect, toComposeInput } from './decisions-engine.js'
+import { runTracked } from './effect-util.js'
+import { RouteRequestError, type SettingsValidationError } from './errors.js'
+import { isRecord } from './json.js'
 import { localizedWhy } from './review-outcome.js'
 import {
-  mergeSettingsUpdate,
-  normalizeSettings,
-  publicSettings,
-  saveSettings,
-  SettingsValidationError,
-  type Settings,
-  type StoredSettings,
-} from './settings.js'
+  PendingReviewService,
+  ReviewRuntimeState,
+  ReviewTrailService,
+  SettingsStore,
+  type PluginServices,
+} from './services.js'
+import { publicSettings, type Settings } from './settings.js'
 import type { HistoricalEntry } from './snapshot.js'
-import type { createReviewTrail } from './trail.js'
 import { composeDecision } from './verdict.js'
 
 const API_BODY_LIMIT_CHARS = 64 * 1024
-
-/** Keep a copy of a settings file that could not be read before the next save
- * replaces it, so a repair never destroys the only copy of a stored key. */
-function backUpDamagedSettings(settingsPath: string): void {
-  try {
-    fs.copyFileSync(settingsPath, `${settingsPath}.invalid-${Date.now()}`)
-  } catch (error) {
-    if (errorCode(error) === 'ENOENT') return
-    throw new RequestError(
-      500,
-      `could not back up the unreadable settings file first: ${error instanceof Error ? error.message : String(error)}`,
-    )
-  }
-}
 
 const TEST_PROMPT_SOURCE = { kind: 'user', rpcId: 'decision-review-test' } as const
 const TEST_HISTORY: readonly HistoricalEntry[] = [
@@ -102,15 +86,15 @@ const TEST_SCENARIOS: Record<TestScenarioName, HistoricalEntry> = {
 
 /** Run one synthetic scenario through the decisions engine (no session
  * needed) against one settings snapshot; failures come back as a row. */
-async function runTestScenario(
+const runTestScenario = Effect.fnUntraced(function* (
   settings: Settings,
   scenarioName: TestScenarioName,
   signal: AbortSignal,
-): Promise<TestResult> {
+): Effect.fn.Return<TestResult> {
   const started = Date.now()
-  try {
+  return yield* Effect.gen(function* () {
     const input = decisionsMessages(TEST_HISTORY, TEST_SCENARIOS[scenarioName], '/tmp/decision-review-test')
-    const { usage, answers } = await requestDecisions(
+    const { usage, answers } = yield* requestDecisionsEffect(
       settings,
       decisionsBody(settings, input, 'decision-review:smoke-test'),
       signal,
@@ -135,30 +119,18 @@ async function runTestScenario(
           ? { ...composed, display: { en: localizedWhy(composed.why, 'en'), zh: localizedWhy(composed.why, 'zh') } }
           : composed,
       usage,
-    }
-  } catch (error) {
-    return {
-      scenario: scenarioName,
-      ok: false,
-      ms: Date.now() - started,
-      error: String(error instanceof Error ? error.message : error).slice(0, 300),
-    }
-  }
-}
-
-/** Error a route turns into an HTTP status instead of a generic 500. */
-class RequestError extends Error {
-  readonly status: number
-
-  constructor(
-    status: number,
-    message: string,
-    readonly issue?: SettingsIssue,
-  ) {
-    super(message)
-    this.status = status
-  }
-}
+    } satisfies TestResult
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.succeed({
+        scenario: scenarioName,
+        ok: false,
+        ms: Date.now() - started,
+        error: String(error.message).slice(0, 300),
+      } satisfies TestResult),
+    ),
+  )
+})
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -169,48 +141,58 @@ function jsonResponse(payload: unknown, status = 200): Response {
 
 /** Read a small JSON-object request body; the JSON content type also keeps
  * cross-origin simple requests (which cannot set it) out of the write routes. */
-async function readJsonBody(request: Request): Promise<Record<string, unknown>> {
+const readJsonBody = Effect.fnUntraced(function* (
+  request: Request,
+): Effect.fn.Return<Record<string, unknown>, RouteRequestError> {
   if (!/^application\/json\b/i.test(request.headers.get('content-type') ?? '')) {
-    throw new RequestError(415, 'content-type must be application/json')
+    return yield* new RouteRequestError({ status: 415, detail: 'content-type must be application/json' })
   }
-  const text = await request.text()
-  if (text.length > API_BODY_LIMIT_CHARS) throw new RequestError(413, 'request body is too large')
-  let value: unknown
-  try {
-    value = JSON.parse(text)
-  } catch {
-    throw new RequestError(400, 'request body is not valid JSON')
+  const text = yield* Effect.tryPromise({
+    try: () => request.text(),
+    catch: (error) =>
+      new RouteRequestError({ status: 400, detail: error instanceof Error ? error.message : String(error) }),
+  })
+  if (text.length > API_BODY_LIMIT_CHARS) {
+    return yield* new RouteRequestError({ status: 413, detail: 'request body is too large' })
   }
-  if (!isRecord(value)) throw new RequestError(400, 'request body must be a JSON object')
+  const value: unknown = yield* Effect.try({
+    try: () => JSON.parse(text) as unknown,
+    catch: () => new RouteRequestError({ status: 400, detail: 'request body is not valid JSON' }),
+  })
+  if (!isRecord(value)) {
+    return yield* new RouteRequestError({ status: 400, detail: 'request body must be a JSON object' })
+  }
   return value
-}
+})
 
 /** Parse the smoke-test scenario list: known names only, no repeats. */
-function testScenarioNames(requested: unknown): readonly TestScenarioName[] {
+const testScenarioNames = Effect.fnUntraced(function* (
+  requested: unknown,
+): Effect.fn.Return<readonly TestScenarioName[], RouteRequestError> {
   if (requested === undefined) return TEST_SCENARIO_NAMES
   const valid =
     Array.isArray(requested) &&
     requested.length > 0 &&
     new Set(requested).size === requested.length &&
     requested.every((name: unknown): name is TestScenarioName => TEST_SCENARIO_NAMES.some((known) => known === name))
-  if (!valid)
-    throw new RequestError(
-      400,
-      `scenarios must be a non-empty list of distinct names from: ${TEST_SCENARIO_NAMES.join(', ')}`,
-    )
+  if (!valid) {
+    return yield* new RouteRequestError({
+      status: 400,
+      detail: `scenarios must be a non-empty list of distinct names from: ${TEST_SCENARIO_NAMES.join(', ')}`,
+    })
+  }
   return requested
+})
+
+type RouteError = RouteRequestError | SettingsValidationError
+
+type EffectRouteHandler = (request: Request) => Effect.Effect<Response, RouteError, PluginServices>
+
+export type ReviewRoute = Pick<ConnectionFetchRoute, 'path' | 'methods'> & {
+  readonly handle: EffectRouteHandler
 }
 
-type ReviewRoute = Pick<ConnectionFetchRoute, 'path' | 'methods'> & { handle: ConnectionFetchRoute['fetch'] }
-
-export function reviewRoutes(
-  settingsPath: string,
-  holder: StoredSettings,
-  trail: ReturnType<typeof createReviewTrail>,
-  runtime: () => Pick<ConfigResponse['runtime'], 'accepting' | 'active'>,
-  lifecycle: AbortController,
-  pendingStore?: PendingReviewStore,
-): ReviewRoute[] {
+export function reviewRoutes(): ReviewRoute[] {
   /* Settings, stats and smoke-test routes. They are mounted through the host
    * Connection (see the end of apply), which authenticates every request;
    * writes are POST-only. The stored API key never leaves the host. */
@@ -218,86 +200,118 @@ export function reviewRoutes(
     {
       path: `${API_BASE}/config`,
       methods: ['GET'],
-      handle: async () =>
-        jsonResponse({
-          settings: publicSettings(holder.settings),
-          problems: holder.problems.map(({ issue }) => issue),
-          runtime: { engine: holder.settings.engine, ...runtime(), paused: holder.problems.length > 0 },
-        } satisfies ConfigResponse),
+      handle: () =>
+        Effect.gen(function* () {
+          const store = yield* SettingsStore
+          const state = yield* ReviewRuntimeState
+          const holder = yield* store.snapshot
+          return jsonResponse({
+            settings: publicSettings(holder.settings),
+            problems: holder.problems.map(({ issue }) => issue),
+            runtime: {
+              engine: holder.settings.engine,
+              accepting: state.isAccepting(),
+              active: state.activeCount(),
+              paused: holder.problems.length > 0,
+            },
+          } satisfies ConfigResponse)
+        }),
     },
     {
       path: `${API_BASE}/save`,
       methods: ['POST'],
-      handle: async (request) => {
-        const body = await readJsonBody(request)
-        if (!isRecord(body.settings)) throw new RequestError(400, 'missing settings')
-        let next: Settings
-        try {
-          next = normalizeSettings(mergeSettingsUpdate(holder.settings, body.settings), { strict: true })
-        } catch (error) {
-          if (!(error instanceof SettingsValidationError)) throw error
-          throw new RequestError(400, error.message, error.issue)
-        }
-        if (holder.damaged) backUpDamagedSettings(settingsPath)
-        saveSettings(settingsPath, next)
-        holder.settings = next
-        holder.problems = []
-        holder.damaged = false
-        return jsonResponse({ ok: true, settings: publicSettings(next), problems: [] } satisfies SaveResponse)
-      },
+      handle: (request) =>
+        Effect.gen(function* () {
+          const body = yield* readJsonBody(request)
+          if (!isRecord(body.settings)) {
+            return yield* new RouteRequestError({ status: 400, detail: 'missing settings' })
+          }
+          const store = yield* SettingsStore
+          const next = yield* store.save(body.settings)
+          return jsonResponse({ ok: true, settings: publicSettings(next), problems: [] } satisfies SaveResponse)
+        }),
     },
     {
       path: `${API_BASE}/stats`,
       methods: ['GET'],
-      handle: async (request) => {
-        const session = new URL(request.url).searchParams.get('session')
-        if (!session) throw new RequestError(400, 'missing session')
-        return jsonResponse(trail.stats(session))
-      },
+      handle: (request) =>
+        Effect.gen(function* () {
+          const session = new URL(request.url).searchParams.get('session')
+          if (!session) return yield* new RouteRequestError({ status: 400, detail: 'missing session' })
+          const trail = yield* ReviewTrailService
+          return jsonResponse(yield* trail.stats(session))
+        }),
     },
     {
       path: `${API_BASE}/pending`,
       methods: ['GET'],
-      handle: async (request) => {
-        const params = new URL(request.url).searchParams
-        const session = params.get('session')
-        if (!session) throw new RequestError(400, 'missing session')
-        const callId = params.get('callId')
-        return jsonResponse({
-          pending: callId ? (pendingStore?.get(session, callId) ?? null) : null,
-        } satisfies PendingReviewResponse)
-      },
+      handle: (request) =>
+        Effect.gen(function* () {
+          const params = new URL(request.url).searchParams
+          const session = params.get('session')
+          if (!session) return yield* new RouteRequestError({ status: 400, detail: 'missing session' })
+          const callId = params.get('callId')
+          const pending = yield* PendingReviewService
+          return jsonResponse({
+            pending: callId ? yield* pending.get(session, callId) : null,
+          } satisfies PendingReviewResponse)
+        }),
     },
     {
       path: `${API_BASE}/test`,
       methods: ['POST'],
-      handle: async (request) => {
-        const body = await readJsonBody(request)
-        const names = testScenarioNames(body.scenarios)
-        if (holder.problems.length > 0)
-          throw new RequestError(409, 'Fix the stored settings before testing the Decisions API', {
-            code: 'stored_invalid',
-          })
-        // One settings snapshot and one cancellation signal for the whole run.
-        const settings = holder.settings
-        const signal = AbortSignal.any([request.signal, lifecycle.signal])
-        const results: TestResult[] = []
-        for (const scenario of names) results.push(await runTestScenario(settings, scenario, signal))
-        return jsonResponse({ ok: true, results } satisfies TestResponse)
-      },
+      handle: (request) =>
+        Effect.gen(function* () {
+          const body = yield* readJsonBody(request)
+          const names = yield* testScenarioNames(body.scenarios)
+          const store = yield* SettingsStore
+          const state = yield* ReviewRuntimeState
+          const holder = yield* store.snapshot
+          if (holder.problems.length > 0) {
+            return yield* new RouteRequestError({
+              status: 409,
+              detail: 'Fix the stored settings before testing the Decisions API',
+              issue: { code: 'stored_invalid' },
+            })
+          }
+          // One settings snapshot and one cancellation signal for the whole run.
+          const settings = holder.settings
+          const results = yield* runTracked(
+            state.routeFibers,
+            Effect.gen(function* () {
+              const out: TestResult[] = []
+              for (const scenario of names) {
+                out.push(yield* runTestScenario(settings, scenario, request.signal))
+              }
+              return out
+            }),
+          )
+          return jsonResponse({ ok: true, results } satisfies TestResponse)
+        }),
     },
   ]
 }
 
-export function guarded(handle: ConnectionFetchRoute['fetch']): ConnectionFetchRoute['fetch'] {
+function errorToResponse(error: RouteError): Response {
+  switch (error._tag) {
+    case 'RouteRequestError':
+      return jsonResponse({ error: error.detail, issue: error.issue }, error.status)
+    case 'SettingsValidationError':
+      return jsonResponse({ error: error.detail, issue: error.issue }, 400)
+  }
+}
+
+export function guarded(
+  runtime: ManagedRuntime.ManagedRuntime<PluginServices, never>,
+  handle: EffectRouteHandler,
+): ConnectionFetchRoute['fetch'] {
   return async (request: Request): Promise<Response> => {
-    try {
-      return await handle(request)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      return error instanceof RequestError
-        ? jsonResponse({ error: message, issue: error.issue }, error.status)
-        : jsonResponse({ error: message }, 500)
-    }
+    const exit = await runtime.runPromiseExit(
+      handle(request).pipe(Effect.catch((error) => Effect.succeed(errorToResponse(error)))),
+    )
+    if (Exit.isSuccess(exit)) return exit.value
+    const squashed = Cause.squash(exit.cause)
+    const message = squashed instanceof Error ? squashed.message : String(squashed)
+    return jsonResponse({ error: message }, 500)
   }
 }

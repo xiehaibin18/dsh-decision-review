@@ -5,7 +5,7 @@ import { isRecord } from './json.js'
 
 export type ReviewRoute = 'allow' | 'ask' | 'final' | 'fail'
 
-type TrailEntry =
+export type TrailEntry =
   | { event: 'decisions-cache-diagnostic'; session: string; callId: string; diagnostic: unknown }
   | {
       event: 'review'

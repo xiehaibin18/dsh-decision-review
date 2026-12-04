@@ -28,6 +28,7 @@ const bun = process.execPath
 const expected = [
   'LICENSE.upstream',
   'LICENSE.client',
+  'LICENSE.server',
   'README.md',
   'package.json',
   'index.js',

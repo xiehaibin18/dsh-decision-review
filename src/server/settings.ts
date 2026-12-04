@@ -14,7 +14,10 @@ import {
   type Threshold,
 } from '../shared/contracts.js'
 import { numericValue } from '../shared/decimal-number.js'
+import { SettingsValidationError } from './errors.js'
 import { errorCode, isRecord } from './json.js'
+
+export { SettingsValidationError }
 
 export const SETTINGS_FILE = 'decision-review.settings.json'
 
@@ -56,15 +59,6 @@ interface StoredProblem {
   detail: string
 }
 
-export class SettingsValidationError extends Error {
-  constructor(
-    readonly issue: SettingsIssue,
-    message: string,
-  ) {
-    super(message)
-  }
-}
-
 function reportStoredProblem(problems: StoredProblem[], issue: SettingsIssue, detail: string) {
   problems.push({ issue, detail })
   console.warn(`[decision-review] ${detail}`)
@@ -82,7 +76,7 @@ function normalizeChoice<Field extends 'engine' | 'denialRoute'>(
   if (choice !== undefined) return choice
   const requirement = `must be one of ${choices.join(', ')}`
   const issue: SettingsIssue = { code: field === 'engine' ? 'engine' : 'denial_route' }
-  if (strict) throw new SettingsValidationError(issue, `decision-review: ${field} ${requirement}`)
+  if (strict) throw new SettingsValidationError({ issue, detail: `decision-review: ${field} ${requirement}` })
   reportStoredProblem(problems, issue, `stored ${field} ${requirement}; the default ${fallback} is shown`)
   return fallback
 }
@@ -105,7 +99,7 @@ function normalizeDecisionsRoute(
   if (normalized !== '' && (field === 'model' || isHttpEndpoint(normalized))) return normalized
   const requirement = field === 'model' ? 'a non-empty string' : 'an absolute HTTP or HTTPS URL without credentials'
   const issue = { code: field }
-  if (strict) throw new SettingsValidationError(issue, `decision-review: ${field} must be ${requirement}`)
+  if (strict) throw new SettingsValidationError({ issue, detail: `decision-review: ${field} must be ${requirement}` })
   reportStoredProblem(problems, issue, `stored ${field} must be ${requirement}; enter a valid value to resume review`)
   return ''
 }
@@ -118,7 +112,8 @@ function num(value: unknown, fallback: number, field: Threshold, { strict, probl
   const n = numericValue(value)
   if (Number.isFinite(n) && n >= 0 && n <= 1) return n
   const issue: SettingsIssue = { code: 'threshold', params: { field } }
-  if (strict) throw new SettingsValidationError(issue, `decision-review: ${field} must be a number in [0,1]`)
+  if (strict)
+    throw new SettingsValidationError({ issue, detail: `decision-review: ${field} must be a number in [0,1]` })
   reportStoredProblem(problems, issue, `stored ${field} is not a number in [0,1]; the default ${fallback} is shown`)
   return fallback
 }
@@ -160,7 +155,7 @@ function normalizeRules(raw: unknown, strict: boolean, problems: StoredProblem[]
   if (raw === undefined || raw === null) return []
   if (!Array.isArray(raw)) {
     const issue = { code: 'rules_list' } as const
-    if (strict) throw new SettingsValidationError(issue, 'decision-review: rules must be a list')
+    if (strict) throw new SettingsValidationError({ issue, detail: 'decision-review: rules must be a list' })
     reportStoredProblem(problems, issue, 'stored rules are not a list; all rules were ignored')
     return []
   }
@@ -171,7 +166,7 @@ function normalizeRules(raw: unknown, strict: boolean, problems: StoredProblem[]
     if ('code' in rule) {
       const n = position + 1
       const issue: SettingsIssue = { code: rule.code, params: rule.max === undefined ? { n } : { n, max: rule.max } }
-      if (strict) throw new SettingsValidationError(issue, `decision-review: rule ${n} ${rule.detail}`)
+      if (strict) throw new SettingsValidationError({ issue, detail: `decision-review: rule ${n} ${rule.detail}` })
       reportStoredProblem(problems, issue, `stored rule ${n} was dropped: it ${rule.detail}`)
       return
     }
@@ -188,10 +183,10 @@ function normalizeTimeout(value: unknown, strict: boolean, problems: StoredProbl
   if (Number.isInteger(n) && n >= TIMEOUT_MIN_MS && n <= TIMEOUT_MAX_MS) return n
   const issue: SettingsIssue = { code: 'timeout', params: { min: TIMEOUT_MIN_MS, max: TIMEOUT_MAX_MS } }
   if (strict) {
-    throw new SettingsValidationError(
+    throw new SettingsValidationError({
       issue,
-      `decision-review: timeoutMs must be an integer between ${TIMEOUT_MIN_MS} and ${TIMEOUT_MAX_MS}`,
-    )
+      detail: `decision-review: timeoutMs must be an integer between ${TIMEOUT_MIN_MS} and ${TIMEOUT_MAX_MS}`,
+    })
   }
   reportStoredProblem(
     problems,

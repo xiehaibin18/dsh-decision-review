@@ -3,8 +3,17 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-working-directory'
+import { Effect } from 'effect'
 import type { OperatorRule, PredicateName, Risk } from '../shared/contracts.js'
 import { DecisionBreakpoints } from './decision-breakpoints.js'
+import { fromAbortablePromise, isTimeoutReason } from './effect-util.js'
+import {
+  DecisionsHttpError,
+  DecisionsProtocolError,
+  DecisionsTransportError,
+  ReviewTimeoutError,
+  WorkingDirectoryError,
+} from './errors.js'
 import { isRecord, json } from './json.js'
 import { EFFECTIVE_AUTHORIZATION } from './review-policy.js'
 import type { Settings } from './settings.js'
@@ -239,28 +248,66 @@ export function decisionsMessages(
   ]
 }
 
-/** Send one Decisions request and return the validated answers with the raw payload. */
-export async function requestDecisions(
+export type DecisionsRequestError =
+  ReviewTimeoutError | DecisionsHttpError | DecisionsTransportError | DecisionsProtocolError
+
+export type DecisionsReviewError = DecisionsRequestError | WorkingDirectoryError
+
+export interface DecisionsRequestResult {
+  readonly usage: unknown
+  readonly answers: DecisionsAnswer[]
+  readonly httpStatus: number
+}
+
+/** Send one Decisions request as a typed, interruptible Effect with bounded timeout. */
+export const requestDecisionsEffect = Effect.fnUntraced(function* (
   settings: Settings,
   body: ReturnType<typeof decisionsBody>,
-  signal: AbortSignal,
-  onHttpStatus?: (status: number) => void,
-) {
-  const response = await fetch(settings.endpoint, {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${settings.apiKey}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(settings.timeoutMs)]),
-  })
-  onHttpStatus?.(response.status)
+  signal?: AbortSignal,
+): Effect.fn.Return<DecisionsRequestResult, DecisionsRequestError> {
+  const response = yield* fromAbortablePromise(
+    (effectiveSignal) =>
+      fetch(settings.endpoint, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${settings.apiKey}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: effectiveSignal,
+      }),
+    (cause, effectiveSignal) =>
+      isTimeoutReason(cause, effectiveSignal)
+        ? new ReviewTimeoutError({ timeoutMs: settings.timeoutMs, cause })
+        : new DecisionsTransportError({ cause, aborted: signal?.aborted === true }),
+    { signal, timeoutMs: settings.timeoutMs },
+  )
+  const httpStatus = response.status
   if (!response.ok) {
-    const text = await response.text()
-    throw new Error(`decisions HTTP ${response.status}: ${text.slice(0, 300)}`)
+    const text = yield* Effect.tryPromise({
+      try: () => response.text(),
+      catch: (cause) =>
+        isTimeoutReason(cause)
+          ? new ReviewTimeoutError({ timeoutMs: settings.timeoutMs, cause })
+          : new DecisionsTransportError({ cause, aborted: signal?.aborted === true }),
+    })
+    return yield* new DecisionsHttpError({ status: httpStatus, body: text.slice(0, 300) })
   }
-  const payload: unknown = await response.json()
-  const answers = validateAnswers(payload, settings.rules)
-  return { usage: isRecord(payload) ? payload.usage : undefined, answers }
-}
+  const payload: unknown = yield* Effect.tryPromise({
+    try: () => response.json(),
+    catch: (cause) =>
+      new DecisionsProtocolError({
+        detail: cause instanceof Error ? cause.message : String(cause),
+        httpStatus,
+      }),
+  })
+  const answers = yield* Effect.try({
+    try: () => validateAnswers(payload, settings.rules),
+    catch: (cause) =>
+      new DecisionsProtocolError({
+        detail: cause instanceof Error ? cause.message : String(cause),
+        httpStatus,
+      }),
+  })
+  return { usage: isRecord(payload) ? payload.usage : undefined, answers, httpStatus }
+})
 
 export function decisionsBody(settings: Settings, input: DecisionMessage[], cacheKey: string) {
   return {
@@ -287,8 +334,21 @@ export function createDecisionDiagnostics(record?: (session: string, callId: str
   return { instance, build, caches, record, nextGeneration: () => ++generation, nextScope: () => ++scope }
 }
 
+function diagnosticOutcomeFor(error: DecisionsRequestError): { outcome: string; httpStatus: number | null } {
+  switch (error._tag) {
+    case 'ReviewTimeoutError':
+      return { outcome: 'timeout', httpStatus: null }
+    case 'DecisionsHttpError':
+      return { outcome: 'http-error', httpStatus: error.status }
+    case 'DecisionsProtocolError':
+      return { outcome: 'invalid-response', httpStatus: error.httpStatus ?? null }
+    case 'DecisionsTransportError':
+      return { outcome: error.aborted ? 'aborted' : 'transport', httpStatus: null }
+  }
+}
+
 /** Review one pending action through the OpenAI Decisions API. */
-export async function decisionsClassifyRisk(
+export const decisionsClassifyRiskEffect = Effect.fnUntraced(function* (
   ctx: Context,
   agent: Agent,
   exec: ToolExecution,
@@ -296,7 +356,13 @@ export async function decisionsClassifyRisk(
   shown: ShownSchemas,
   settings: Settings,
   diagnostics: ReturnType<typeof createDecisionDiagnostics>,
-) {
+): Effect.fn.Return<
+  {
+    decision: ReturnType<typeof composeDecision>
+    telemetry: { ms: number; answers: DecisionsAnswer[]; usage: unknown }
+  },
+  DecisionsReviewError
+> {
   let generation = diagnostics.caches.get(settings)
   if (!generation) {
     generation = { generation: diagnostics.nextGeneration(), sessions: new WeakMap() }
@@ -308,7 +374,11 @@ export async function decisionsClassifyRisk(
     generation.sessions.set(agent.session, scope)
   }
   const started = Date.now()
-  const cwd = await ctx.workingDirectory.ensure(agent, signal)
+  const cwd = yield* fromAbortablePromise(
+    (effectiveSignal) => ctx.workingDirectory.ensure(agent, effectiveSignal),
+    (cause) => new WorkingDirectoryError({ cause }),
+    { signal },
+  )
   const snapshot = snapshotAutoReview(agent, exec, cwd, shown)
   shown.set(snapshot.pending.key, snapshot.pending.schema)
   const pendingEntry = snapshot.history[snapshot.history.length - 1]
@@ -318,9 +388,9 @@ export async function decisionsClassifyRisk(
     `decision-review:${agent.session.id}`,
   )
   const trace = scope.boundaries.prepare(body.input[0].content)
-  let httpStatus: number | undefined
   function emit(
     outcome: string,
+    httpStatus: number | null,
     usage?: unknown,
     settled?: {
       transition: string
@@ -343,7 +413,7 @@ export async function decisionsClassifyRisk(
         ...trace.metadata,
         outcome,
         ...settled,
-        httpStatus: httpStatus ?? null,
+        httpStatus,
         elapsedMs: Date.now() - started,
         inputTokens: count(counts.input_tokens),
         outputTokens: count(counts.output_tokens),
@@ -354,38 +424,33 @@ export async function decisionsClassifyRisk(
       /* Diagnostic output cannot affect review routing. */
     }
   }
-  const { usage, answers } = await requestDecisions(settings, body, signal, (status) => {
-    httpStatus = status
-  }).then(
-    (result) => {
-      const details = isRecord(result.usage) ? result.usage.input_tokens_details : undefined
-      const writes = isRecord(details) ? details.cache_write_tokens : undefined
-      const reads = isRecord(details) ? details.cached_tokens : undefined
-      const settled = trace.settle(
-        true,
-        typeof writes === 'number' && Number.isFinite(writes) && writes > 0,
-        typeof reads === 'number' && Number.isFinite(reads) && reads >= 0 ? reads : null,
-      )
-      emit('success', result.usage, settled)
-      return result
-    },
-    (error: unknown) => {
-      const settled = trace.settle(false)
-      emit(
-        error instanceof Error && error.name === 'TimeoutError'
-          ? 'timeout'
-          : signal.aborted
-            ? 'aborted'
-            : httpStatus === undefined
-              ? 'transport'
-              : httpStatus >= 200 && httpStatus < 300
-                ? 'invalid-response'
-                : 'http-error',
-        undefined,
-        settled,
-      )
-      throw error
-    },
+  const { usage, answers } = yield* requestDecisionsEffect(settings, body, signal).pipe(
+    Effect.tap((result) =>
+      Effect.sync(() => {
+        const details = isRecord(result.usage) ? result.usage.input_tokens_details : undefined
+        const writes = isRecord(details) ? details.cache_write_tokens : undefined
+        const reads = isRecord(details) ? details.cached_tokens : undefined
+        const settled = trace.settle(
+          true,
+          typeof writes === 'number' && Number.isFinite(writes) && writes > 0,
+          typeof reads === 'number' && Number.isFinite(reads) && reads >= 0 ? reads : null,
+        )
+        emit('success', result.httpStatus, result.usage, settled)
+      }),
+    ),
+    Effect.tapError((error) =>
+      Effect.sync(() => {
+        const settled = trace.settle(false)
+        const { outcome, httpStatus } = diagnosticOutcomeFor(error)
+        emit(outcome, httpStatus, undefined, settled)
+      }),
+    ),
+    Effect.onInterrupt(() =>
+      Effect.sync(() => {
+        const settled = trace.settle(false)
+        emit('aborted', null, undefined, settled)
+      }),
+    ),
   )
   if (usage) {
     const tokens = isRecord(usage) ? usage : {}
@@ -396,4 +461,4 @@ export async function decisionsClassifyRisk(
   }
   const decision = composeDecision(toComposeInput(answers), settings)
   return { decision, telemetry: { ms: Date.now() - started, answers, usage: usage ?? null } }
-}
+})

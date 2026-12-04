@@ -1,6 +1,6 @@
 {
   "name": "@local/decision-review",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Per-tool-call Auto review with a pluggable engine: OpenAI Decisions API (typed predicates + deterministic composition) or the official session-model mirror review.",
@@ -100,6 +100,7 @@
     "@ui-sdk/react": "0.1.0-beta.23",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
+    "effect": "4.2.0",
     "tailwind-merge": "3.7.0"
   }
 }

@@ -23,7 +23,7 @@ bun install --frozen-lockfile
 
 | 路径 | 用途 |
 | --- | --- |
-| `src/server/index.ts` | 宿主插件入口；设置、快照、两个评审引擎、裁决、路由和记录各自独立 |
+| `src/server/index.ts` | 宿主插件入口（基于 Effect 4.2.0 `ManagedRuntime` / `FiberSet` / `Context.Service`）；设置、快照、两个评审引擎、裁决、路由和记录各自独立 |
 | `src/client/index.ts` | DSH 入口；slot、locale、共享 React 与样式生命周期适配 |
 | `src/client/*.tsx`、`api.ts`、`messages.ts`、`styles.*` | 宿主与预览共用的真实组件、类型化 HTTP 客户端、文案和样式 |
 | `src/client/ui/`、`components.json` | 本地维护的 `@ui-sdk/react`（`ui-sdk.dev`）控件封装、Tailwind 输入与路径配置 |
@@ -38,7 +38,7 @@ bun install --frozen-lockfile
 
 开发依赖 [dsh-plugin-dev](https://github.com/xiehaibin18/dsh-plugin-dev) 提供 Bun 预览服务器、语言和主题控件，以及构建后的运行时导入检查。`package.json` 使用完整 GitHub 提交 SHA 固定源码版本。更新时同步提交 `bun.lock`，并按安装包验收验证生产产物。
 
-服务端构建目标明确为 Node ESM，产物仅保留 Node 内置模块导入。客户端输出 CJS 后包装为 DSH 的 `window.__ModuleLoader__.load` 工厂：只从宿主共享模块表取用 `react`、`react/jsx-runtime` 和 `react-dom`。`@ui-sdk/core`、`@ui-sdk/react` 与样式辅助库进入客户端生产包，宿主类型包只用于编译，Tailwind 只用于生成 CSS。构建检查输入元数据和最终 JavaScript 导入，防止打入第二份 React 或留下未声明的运行时导入。产物不包含源码映射、本机绝对路径或开发服务器地址。
+服务端构建目标明确为 Node ESM，产物打包 `effect`（零传递依赖）并仅保留 Node 内置模块导入。客户端输出 CJS 后包装为 DSH 的 `window.__ModuleLoader__.load` 工厂：只从宿主共享模块表取用 `react`、`react/jsx-runtime` 和 `react-dom`。`@ui-sdk/core`、`@ui-sdk/react` 与样式辅助库进入客户端生产包，宿主类型包只用于编译，Tailwind 只用于生成 CSS。构建检查输入元数据和最终 JavaScript 导入，防止打入第二份 React 或留下未声明的运行时导入。产物不包含源码映射、本机绝对路径或开发服务器地址。
 
 ## 维护约定
 
@@ -83,7 +83,7 @@ bun run pack
 bun run verify:package
 bun run verify:package --keep
 bun run verify:host --dsh /usr/local/bin/dsh dist
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.2.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.4.0.tgz
 ```
 
 `verify:package` 从当前 Git 源文件及尚未提交的新增源文件创建两个独立临时副本，不复制忽略的依赖、产物或配置文件；分别冻结安装、严格检查、构建并打包，比较 tarball SHA-256。它会把 `dist/` 复制到源码树之外，分别在空缓存目录中离线安装目录和 tarball，核对两者安装出的文件逐字节一致，并用隔离 Node 子进程分别验证导出、资源和关键生产行为。Bun 针对已安装产物重跑同一套回归。真实 React DOM 测试使用的 React/jsdom 仅为测试工具依赖，不进入生产消费目录。

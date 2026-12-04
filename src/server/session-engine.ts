@@ -10,7 +10,10 @@ import type {
 } from '@deepseek-ai/dsh-llm'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-working-directory'
+import { Effect } from 'effect'
 import type { ReviewDecision, OperatorRule } from '../shared/contracts.js'
+import { fromAbortablePromise, isTimeoutReason } from './effect-util.js'
+import { ReviewTimeoutError, SessionStreamError, WorkingDirectoryError } from './errors.js'
 import { isRecord, json } from './json.js'
 import { REVIEW_POLICY } from './review-policy.js'
 import type { Settings } from './settings.js'
@@ -189,33 +192,51 @@ function sessionDenialDetail(decision: SessionDecision): ReviewDecision {
   }
 }
 
+export type SessionReviewError = WorkingDirectoryError | ReviewTimeoutError | SessionStreamError
+
 /** Review one frozen pending action with the fixed policy and current LLM route (official engine). */
-export async function sessionClassifyRisk(
+export const sessionClassifyRiskEffect = Effect.fnUntraced(function* (
   ctx: Context,
   agent: Agent,
   exec: ToolExecution,
   signal: AbortSignal,
   shown: ShownSchemas,
   settings: Settings,
-) {
-  const cwd = await ctx.workingDirectory.ensure(agent, signal)
+): Effect.fn.Return<
+  { decision: ReviewDecision; telemetry: { ms: number; answers: null; usage: TokenUsage | null } },
+  SessionReviewError
+> {
+  const cwd = yield* fromAbortablePromise(
+    (effectiveSignal) => ctx.workingDirectory.ensure(agent, effectiveSignal),
+    (cause) => new WorkingDirectoryError({ cause }),
+    { signal },
+  )
   const snapshot = snapshotAutoReview(agent, exec, cwd, shown)
   shown.set(snapshot.pending.key, snapshot.pending.schema)
-  const options: GenerateOptions = {
-    provider: snapshot.provider,
-    model: snapshot.model,
-    system: REVIEW_POLICY + operatorRulesSection(settings.rules),
-    messages: reviewMessages(snapshot),
-    temperature: 0,
-    sessionId: agent.session.id,
-    purpose: 'auto-review',
-    signal: AbortSignal.any([signal, AbortSignal.timeout(settings.timeoutMs)]),
-  }
   const started = Date.now()
-  const result = await readDecisionResult(ctx.llm.stream(options))
+  const result = yield* fromAbortablePromise(
+    (effectiveSignal) => {
+      const options: GenerateOptions = {
+        provider: snapshot.provider,
+        model: snapshot.model,
+        system: REVIEW_POLICY + operatorRulesSection(settings.rules),
+        messages: reviewMessages(snapshot),
+        temperature: 0,
+        sessionId: agent.session.id,
+        purpose: 'auto-review',
+        signal: effectiveSignal,
+      }
+      return readDecisionResult(ctx.llm.stream(options))
+    },
+    (cause, effectiveSignal) =>
+      isTimeoutReason(cause, effectiveSignal)
+        ? new ReviewTimeoutError({ timeoutMs: settings.timeoutMs, cause })
+        : new SessionStreamError({ detail: cause instanceof Error ? cause.message : String(cause) }),
+    { signal, timeoutMs: settings.timeoutMs },
+  )
   const decision = sessionDenialDetail(result.decision)
   return { decision, telemetry: { ms: Date.now() - started, answers: null, usage: result.usage } }
-}
+})
 
 /** Operator rules section appended to the session reviewer's system policy.
  * The session protocol has no per-rule question seam, so the rules arrive as

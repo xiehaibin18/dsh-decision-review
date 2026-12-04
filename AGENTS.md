@@ -4,7 +4,7 @@
 
 Keep policy and engines in `src/server/`, UI/API code in `src/client/`, contracts in `src/shared/`, preview fixtures in `preview/`, and regressions in `test/`. See [development](docs/development.md) for assets, scripts, and generated outputs.
 
-Entry points own host integration; components receive props/callbacks. Preview reuses production components and validation. Give state/resources an instance owner; dispose registrations and cancel/drain pending work.
+Entry points own host integration; components receive props/callbacks. Preview reuses production components and validation. Server orchestration uses Effect 4 (`ManagedRuntime`, `Context.Service`, `FiberSet`, `Data.TaggedError`) with pure synchronous policy/snapshot modules; dispose registrations and cancel/drain pending work.
 
 Reviewer approval never overrides host denial, confirmation, or cancellation. Validate external input; trust validated internal types. Never conceal mismatches with double casts or silent defaults.
 
