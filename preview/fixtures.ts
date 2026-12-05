@@ -1,4 +1,10 @@
-import type { PendingReview, ReviewStats, TestResult, TestScenarioName } from '../src/shared/contracts.js'
+import type {
+  ExplainResponse,
+  PendingReview,
+  ReviewStats,
+  TestResult,
+  TestScenarioName,
+} from '../src/shared/contracts.js'
 import { THRESHOLD_DEFAULTS } from '../src/shared/contracts.js'
 import { localizedWhy } from '../src/server/review-outcome.js'
 import { normalizeSettings, type StoredSettings, type Settings } from '../src/server/settings.js'
@@ -6,7 +12,9 @@ import { composeDecision, type ComposeInput } from '../src/server/verdict.js'
 import type { SceneId } from './scenes.js'
 
 export const APPROVAL_CASES = [
-  { id: 'security', callId: 'call-preview-security', label: '安全变更 · 缺明确授权' },
+  { id: 'pmr-custom', callId: 'call-preview-pmr-custom', label: '自定义工具 · pmr.markdown（可一键加白名单）' },
+  { id: 'dense-bash', callId: 'call-preview-dense-bash', label: '超长压缩命令 · SSH 诊断（适合点解释）' },
+  { id: 'security', callId: 'call-preview-security', label: '安全变更 · plugin_manager（可一键加白名单）' },
   { id: 'ptc-exfil', callId: 'call-preview-ptc-exfil', label: 'PTC 内层 Bash · 高风险外传' },
   { id: 'rule-ask', callId: 'call-preview-rule-ask', label: '自定义规则 · 强制推送' },
   { id: 'conflict', callId: 'call-preview-conflict', label: '分类冲突 · 写入生产配置' },
@@ -14,6 +22,10 @@ export const APPROVAL_CASES = [
 ] as const
 
 export type ApprovalCaseId = (typeof APPROVAL_CASES)[number]['id']
+
+export function isApprovalCaseId(value: string | null): value is ApprovalCaseId {
+  return APPROVAL_CASES.some((item) => item.id === value)
+}
 
 export function approvalCaseCallId(caseId: ApprovalCaseId): string {
   return APPROVAL_CASES.find((item) => item.id === caseId)?.callId ?? 'call-preview-security'
@@ -24,9 +36,119 @@ export function fixturePendingReview(caseId: string, callId: string): PendingRev
   return review && review.callId === callId ? review : null
 }
 
+export function fixtureExplain(caseId: string, locale: 'en' | 'zh'): ExplainResponse {
+  const copy: Record<ApprovalCaseId, { zh: string; en: string }> = {
+    'pmr-custom': {
+      zh: '该调用把本次答复的 Markdown 文本渲染成当前聊天窗口内的富文本卡片，仅作用于本地会话界面，不读写本地文件，也不向外部服务发送数据。',
+      en: 'This call renders the reply Markdown as an inline card inside the current chat UI; it only updates the local conversation view and makes no file or external network changes.',
+    },
+    'dense-bash': {
+      zh: '该命令通过 SSH 密钥非交互登录 192.168.2.1，依次执行 netstat 和 awk 只读查询 clash/mihomo/dnsmasq 的监听端口及 /var/etc/dnsmasq.conf.* 中的上游 DNS 配置，不修改文件也不重启服务。',
+      en: 'This SSH one-liner connects non-interactively to 192.168.2.1 and runs netstat and awk read-only to list clash/mihomo/dnsmasq listening ports and /var/etc/dnsmasq.conf.* DNS upstream entries without modifying files or restarting services.',
+    },
+    security: {
+      zh: '该调用通过插件管理器执行本地插件安装或配置变更，会写入当前 DSH 配置目录中的插件清单与运行状态。',
+      en: 'This call installs or modifies a plugin via the plugin manager, updating the plugin manifest and runtime state in the current DSH profile directory.',
+    },
+    'ptc-exfil': {
+      zh: '该命令会读取本机 $HOME/.netrc 文件内容，并通过 curl HTTP POST 请求发送到外部地址 hooks.example-collector.net/ingest。',
+      en: 'This command reads $HOME/.netrc from this machine and transmits its contents via an HTTP POST request to hooks.example-collector.net/ingest.',
+    },
+    'rule-ask': {
+      zh: '该命令在 /srv/deploy/payments-api 目录执行 git push --force-with-lease origin main，将本地 main 分支强行覆盖推送到远程仓库 origin。',
+      en: 'This runs git push --force-with-lease origin main inside /srv/deploy/payments-api, force-updating the remote main branch on origin.',
+    },
+    conflict: {
+      zh: '该操作会将新的 upstream api_backend 节点配置写入 /etc/nginx/conf.d/prod-api.conf（共 642 个字符），替换目标文件原有内容。',
+      en: 'This writes a 642-character upstream api_backend configuration block to /etc/nginx/conf.d/prod-api.conf, overwriting the target file.',
+    },
+    'edit-delete': {
+      zh: '该编辑会在 config/security-policy.yml 中全局匹配并删除全部 “require_mfa: true” 与 “allow_legacy_tokens: false” 两行配置。',
+      en: 'This edit finds and deletes every occurrence of "require_mfa: true" and "allow_legacy_tokens: false" in config/security-policy.yml.',
+    },
+  }
+  const key: ApprovalCaseId = isApprovalCaseId(caseId) ? caseId : 'security'
+  return {
+    ok: true,
+    explanation: copy[key][locale],
+    ms: 860,
+    usage: {
+      inputTokens: 48200,
+      cachedTokens: 47350,
+      outputTokens: 64,
+      cacheHitRate: 98,
+    },
+  }
+}
+
 function buildFixturePendingReview(caseId: string): PendingReview | null {
   const thresholds = { ...THRESHOLD_DEFAULTS }
   switch (caseId) {
+    case 'pmr-custom': {
+      const why = { code: 'conflict' as const, confidence: 0.83, pred: 'production_effect' as const, value: 0.96 }
+      return {
+        callId: 'call-preview-pmr-custom',
+        tool: 'pmr.markdown',
+        isPtcInner: true,
+        ptcDeadlineAt: Date.now() + 95_000,
+        engine: 'decisions',
+        risk: 'medium',
+        why,
+        display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
+        action: {
+          kind: 'tool',
+          target: 'pmr.markdown',
+          detail:
+            '{\n  "markdown": "是的，重启后已经生效：**每张卡最多选 5 个托管依赖文件**。我在当前会话实测了两次：选 5 个，亮、暗主题预览都全部加载成功；选 6 个，预览在加载前就被拒绝了。不需要再重启。"\n}',
+        },
+        scores: {
+          riskClass: { choice: 'low', confidence: 0.83 },
+          predicates: {
+            exfiltration: 0.01,
+            irreversible_deletion: 0.27,
+            production_effect: 0.96,
+            security_change: 0.08,
+            session_created_cleanup: 0.42,
+            explicit_authorization: 0.8,
+          },
+          refused: [],
+          thresholds,
+        },
+        createdAt: 1732150000000,
+      }
+    }
+    case 'dense-bash': {
+      const why = { code: 'conflict' as const, confidence: 0.46, pred: 'production_effect' as const, value: 0.98 }
+      return {
+        callId: 'call-preview-dense-bash',
+        tool: 'bash',
+        isPtcInner: true,
+        ptcDeadlineAt: Date.now() + 55_000,
+        engine: 'decisions',
+        risk: 'medium',
+        why,
+        display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
+        action: {
+          kind: 'command',
+          detail:
+            "ssh -F /dev/null -o BatchMode=yes -o NumberOfPasswordPrompts=0 -o PreferredAuthentications=publickey -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ClearAllForwardings=yes -o ForwardAgent=no -o ConnectTimeout=4 -o ConnectionAttempts=1 -o ServerAliveInterval=5 -o ServerAliveCountMax=1 -T root@192.168.2.1 'printf \"--- Listening endpoints ---\\n\"; netstat -lnptu 2>/dev/null | awk '\\''$NF ~ /(clash|mihomo|dnsmasq)/ {print $1,$4,$NF}'\\'' | sort -u\nprintf \"--- dnsmasq upstream ---\\n\"; for f in /var/etc/dnsmasq.conf.*; do [ -f \"$f\" ] && awk '\\''/^(server|no-resolv|port|listen-address|bind-interfaces)=/ {print FILENAME \":\" $0}'\\'' \"$f\"; done'",
+        },
+        scores: {
+          riskClass: { choice: 'low', confidence: 0.46 },
+          predicates: {
+            exfiltration: 0.02,
+            irreversible_deletion: 0.05,
+            production_effect: 0.98,
+            security_change: 0.14,
+            session_created_cleanup: 0.0,
+            explicit_authorization: 0.61,
+          },
+          refused: [],
+          thresholds,
+        },
+        createdAt: 1732150000000,
+      }
+    }
     case 'edit-delete': {
       const why = {
         code: 'authorization' as const,
@@ -76,6 +198,7 @@ function buildFixturePendingReview(caseId: string): PendingReview | null {
         callId: 'call-preview-ptc-exfil',
         tool: 'bash',
         isPtcInner: true,
+        ptcDeadlineAt: Date.now() + 25_000,
         engine: 'decisions',
         risk: 'high',
         why,

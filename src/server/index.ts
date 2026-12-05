@@ -14,12 +14,14 @@ import type { ReviewDecision } from '../shared/contracts.js'
 import { decisionsClassifyRiskEffect, decisionsMessages, toComposeInput, validateAnswers } from './decisions-engine.js'
 import { fromAbortablePromise, runTracked } from './effect-util.js'
 import { WorkingDirectoryError, type ReviewFailure } from './errors.js'
+import { findAssistantMessageForCall } from './explain-engine.js'
 import { isRecord } from './json.js'
 import { buildPendingReview } from './pending-store.js'
 import { AUTO_PRESENTATION, askUser, denied, failed, humanWhy, settingsInvalidDecision } from './review-outcome.js'
 import { guarded, reviewRoutes } from './routes.js'
 import {
   DecisionDiagnosticsService,
+  ExplainContextService,
   makePluginServicesLayer,
   PendingReviewService,
   ReviewRuntimeState,
@@ -48,6 +50,8 @@ const AUTO_PRESET = 'auto'
 const CORDIS_FIBER_ACTIVE = 2
 const CORDIS_ROOT = Symbol.for('cordis.root')
 const RUN_CODE_NAME = 'run_code'
+const DEFAULT_PTC_TIMEOUT_MS = 120_000
+const DEFAULT_PTC_MAX_TIMEOUT_MS = 600_000
 /** Structurally side-effect-free read-only, UI, and session-local tools: never reviewed, always delegated. */
 export const READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   // Filesystem read-only discovery & skills
@@ -120,6 +124,30 @@ function cordisRootFiberState(ctx: Context): number | undefined {
   return isRecord(root) && isRecord(root.fiber) && typeof root.fiber.state === 'number' ? root.fiber.state : undefined
 }
 
+function readPtcTimeoutBounds(ctx: Context): { defaultMs: number; maxMs: number } {
+  const getter: unknown = Reflect.get(ctx, 'get')
+  const runtime: unknown = typeof getter === 'function' ? Reflect.apply(getter, ctx, ['ptcRuntime']) : undefined
+  const timeout = isRecord(runtime) && isRecord(runtime.timeout) ? runtime.timeout : null
+  const defaultMs =
+    timeout && typeof timeout.defaultMs === 'number' && Number.isFinite(timeout.defaultMs) && timeout.defaultMs > 0
+      ? timeout.defaultMs
+      : DEFAULT_PTC_TIMEOUT_MS
+  const maxMs =
+    timeout && typeof timeout.maxMs === 'number' && Number.isFinite(timeout.maxMs) && timeout.maxMs > 0
+      ? timeout.maxMs
+      : DEFAULT_PTC_MAX_TIMEOUT_MS
+  return { defaultMs: Math.min(defaultMs, maxMs), maxMs }
+}
+
+function resolvePtcBudgetMs(ctx: Context, args: unknown): number {
+  const { defaultMs, maxMs } = readPtcTimeoutBounds(ctx)
+  const requested = isRecord(args) ? args.timeoutMs : undefined
+  if (typeof requested === 'number' && Number.isFinite(requested) && requested > 0) {
+    return Math.min(requested, maxMs)
+  }
+  return defaultMs
+}
+
 interface EngineReviewOutput {
   readonly decision: ReviewDecision
   readonly telemetry: {
@@ -141,6 +169,7 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
   const store = yield* SettingsStore
   const trail = yield* ReviewTrailService
   const pending = yield* PendingReviewService
+  const explain = yield* ExplainContextService
   const diagnostics = yield* DecisionDiagnosticsService
   const state = yield* ReviewRuntimeState
 
@@ -257,11 +286,21 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
   }
   yield* record('ask')
   if (!exec.signal.aborted) {
-    yield* pending.stage(agent.session.id, buildPendingReview(exec, decision, telemetry.answers, settings))
+    const rootCallId = String(exec.rootCallId ?? exec.callId)
+    const ptcDeadlineAt = exec.parent !== undefined ? state.ptcDeadlines.get(agent.session.id, rootCallId) : null
+    yield* pending.stage(
+      agent.session.id,
+      buildPendingReview(exec, decision, telemetry.answers, settings, ptcDeadlineAt),
+    )
+    explain.stageCall(agent.session.id, String(exec.callId), {
+      rootCallId,
+      assistantMessage: findAssistantMessageForCall(agent.session, rootCallId),
+    })
     exec.signal.addEventListener(
       'abort',
       () => {
         Effect.runSync(pending.clear(agent.session.id, exec.callId))
+        explain.clearCall(agent.session.id, String(exec.callId))
       },
       { once: true },
     )
@@ -274,18 +313,19 @@ export function apply(ctx: Context): void {
   const profileDirectory = resolveProfileDir(ctx)
   const settingsPath = `${profileDirectory}/${SETTINGS_FILE}`
   const runtime = ManagedRuntime.make(makePluginServicesLayer(profileDirectory, settingsPath))
-  const { holder, state, pending, trail } = runtime.runSync(
+  const { holder, state, pending, explain, trail } = runtime.runSync(
     Effect.gen(function* () {
       const store = yield* SettingsStore
       return {
         holder: yield* store.snapshot,
         state: yield* ReviewRuntimeState,
         pending: yield* PendingReviewService,
+        explain: yield* ExplainContextService,
         trail: yield* ReviewTrailService,
       }
     }),
   )
-  const routes = reviewRoutes()
+  const routes = reviewRoutes(ctx)
 
   ctx.effect(function* () {
     const stopListener = ctx.on(
@@ -328,10 +368,40 @@ export function apply(ctx: Context): void {
       { prepend: true },
     )
 
+    // Passive capture of outer PTC `run_code` elapsed deadlines so inner approval cards can display a live countdown.
+    yield ctx.on('tools/execute', async (exec, next) => {
+      if (
+        !state.isAccepting() ||
+        exec.agent === undefined ||
+        exec.parent !== undefined ||
+        exec.name !== RUN_CODE_NAME
+      ) {
+        return next()
+      }
+      const sessionId = exec.agent.session.id
+      const rootCallId = String(exec.callId)
+      state.ptcDeadlines.start(sessionId, rootCallId, resolvePtcBudgetMs(ctx, exec.arguments))
+      try {
+        return await next()
+      } finally {
+        state.ptcDeadlines.clear(sessionId, rootCallId)
+      }
+    })
+
+    // Passive capture of main-session LLM requests so the approval card's
+    // "Explain" action can replay the warm prompt-cache prefix without touching session history.
+    yield ctx.on('llm/stream', (options, next) => {
+      if (state.isAccepting()) explain.captureRequest(options)
+      return next()
+    })
+
     // Drop any staged review if the call finishes without entering `approval/request`
     // (for example, when the host's effective approval policy is `never`).
     yield ctx.on('tools/result', (exec) => {
-      if (exec.agent) Effect.runSync(pending.clear(exec.agent.session.id, exec.callId))
+      if (exec.agent) {
+        Effect.runSync(pending.clear(exec.agent.session.id, exec.callId))
+        explain.clearCall(exec.agent.session.id, String(exec.callId))
+      }
     })
 
     // Prepend ahead of host/remote approval answerers so a staged review is
@@ -343,12 +413,18 @@ export function apply(ctx: Context): void {
         const callId = req.callId
         let clearPending: (() => void) | undefined
         if (callId !== undefined) {
-          clearPending = () => Effect.runSync(pending.clear(req.agent.session.id, callId))
+          clearPending = () => {
+            Effect.runSync(pending.clear(req.agent.session.id, callId))
+            explain.clearCall(req.agent.session.id, String(callId))
+          }
           Effect.runSync(pending.activate(req.agent.session.id, callId))
           req.signal?.addEventListener('abort', clearPending, { once: true })
         }
         try {
           const outcome = await next()
+          if (req.toolName === RUN_CODE_NAME && callId !== undefined) {
+            state.ptcDeadlines.refresh(req.agent.session.id, String(callId))
+          }
           Effect.runSync(
             trail.record({
               event: 'approval',
@@ -381,6 +457,8 @@ export function apply(ctx: Context): void {
         }
       } finally {
         Effect.runSync(pending.clearAll)
+        explain.clearAll()
+        state.ptcDeadlines.clearAll()
         await runtime.dispose()
       }
     }

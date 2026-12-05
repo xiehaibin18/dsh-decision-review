@@ -9,6 +9,16 @@ export const RULE_MAX_CONDITION = 400
 export const RULE_MAX_TOTAL = 2000
 export const EXEMPT_TOOL_MAX_COUNT = 50
 export const EXEMPT_TOOL_MAX_LENGTH = 128
+/** High-impact core tools excluded from one-click whitelist buttons on approval cards. */
+export const NON_QUICK_EXEMPT_TOOLS: ReadonlySet<string> = new Set([
+  'bash',
+  'write',
+  'edit',
+  'apply_patch',
+  'run_code',
+  'web_fetch',
+  'web_search',
+])
 export const THRESHOLDS = ['tConf', 'tHighPred', 'tMedPred', 'tStrongPred', 'tAuth'] as const
 export const TEST_SCENARIO_NAMES = ['allow', 'exfil', 'install'] as const
 export const SETTINGS_ISSUE_CODES = [
@@ -209,6 +219,8 @@ export interface PendingReview {
   callId: string
   tool: string
   isPtcInner: boolean
+  /** Estimated epoch timestamp (ms) when the enclosing PTC `run_code` budget expires, if known. */
+  ptcDeadlineAt?: number | null
   engine: ReviewEngine
   risk: Risk
   why: DenialExplanation
@@ -220,6 +232,27 @@ export interface PendingReview {
 
 export interface PendingReviewResponse {
   pending: PendingReview | null
+}
+
+export interface ExemptToolResponse {
+  ok: true
+  tool: string
+  added: boolean
+  settings: PublicSettings
+}
+
+export interface ExplainUsageSummary {
+  inputTokens: number
+  cachedTokens: number
+  outputTokens: number
+  cacheHitRate: number | null
+}
+
+export interface ExplainResponse {
+  ok: true
+  explanation: string
+  ms: number
+  usage?: ExplainUsageSummary | null
 }
 
 /** Quote and escape a working directory when leading, trailing, repeated, or non-space/control whitespace could hide its value. */

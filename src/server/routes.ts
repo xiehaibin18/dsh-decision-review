@@ -1,9 +1,12 @@
+import type { Context } from '@deepseek-ai/cordis'
 import type { ConnectionFetchRoute } from '@deepseek-ai/dsh-client-connection'
 import { Cause, Effect, Exit, type ManagedRuntime } from 'effect'
 import {
   API_BASE,
+  NON_QUICK_EXEMPT_TOOLS,
   TEST_SCENARIO_NAMES,
   type ConfigResponse,
+  type ExemptToolResponse,
   type PendingReviewResponse,
   type SaveResponse,
   type TestResponse,
@@ -13,9 +16,11 @@ import {
 import { decisionsBody, decisionsMessages, requestDecisionsEffect, toComposeInput } from './decisions-engine.js'
 import { runTracked } from './effect-util.js'
 import { RouteRequestError, type SettingsValidationError } from './errors.js'
+import { explainPendingEffect } from './explain-engine.js'
 import { isRecord } from './json.js'
 import { localizedWhy } from './review-outcome.js'
 import {
+  ExplainContextService,
   PendingReviewService,
   ReviewRuntimeState,
   ReviewTrailService,
@@ -192,7 +197,7 @@ export type ReviewRoute = Pick<ConnectionFetchRoute, 'path' | 'methods'> & {
   readonly handle: EffectRouteHandler
 }
 
-export function reviewRoutes(): ReviewRoute[] {
+export function reviewRoutes(ctx: Context): ReviewRoute[] {
   /* Settings, stats and smoke-test routes. They are mounted through the host
    * Connection (see the end of apply), which authenticates every request;
    * writes are POST-only. The stored API key never leaves the host. */
@@ -255,6 +260,96 @@ export function reviewRoutes(): ReviewRoute[] {
           return jsonResponse({
             pending: callId ? yield* pending.get(session, callId) : null,
           } satisfies PendingReviewResponse)
+        }),
+    },
+    {
+      path: `${API_BASE}/exempt-tool`,
+      methods: ['POST'],
+      handle: (request) =>
+        Effect.gen(function* () {
+          const body = yield* readJsonBody(request)
+          const tool = typeof body.tool === 'string' ? body.tool.trim() : ''
+          if (!tool) {
+            return yield* new RouteRequestError({ status: 400, detail: 'missing tool' })
+          }
+          if (NON_QUICK_EXEMPT_TOOLS.has(tool)) {
+            return yield* new RouteRequestError({
+              status: 400,
+              detail: `tool "${tool}" cannot be quick-exempted from the approval card`,
+            })
+          }
+          const store = yield* SettingsStore
+          const holder = yield* store.snapshot
+          if (holder.problems.length > 0) {
+            return yield* new RouteRequestError({
+              status: 409,
+              detail: 'Fix the stored settings before modifying exempt tools',
+              issue: { code: 'stored_invalid' },
+            })
+          }
+          const already = holder.settings.exemptTools.includes(tool)
+          const nextList = already ? holder.settings.exemptTools : [...holder.settings.exemptTools, tool]
+          const saved = already ? holder.settings : yield* store.save({ exemptTools: nextList })
+          return jsonResponse({
+            ok: true,
+            tool,
+            added: !already,
+            settings: publicSettings(saved),
+          } satisfies ExemptToolResponse)
+        }),
+    },
+    {
+      path: `${API_BASE}/explain`,
+      methods: ['POST'],
+      handle: (request) =>
+        Effect.gen(function* () {
+          const body = yield* readJsonBody(request)
+          const session = typeof body.session === 'string' ? body.session.trim() : ''
+          const callId = typeof body.callId === 'string' ? body.callId.trim() : ''
+          if (!session) return yield* new RouteRequestError({ status: 400, detail: 'missing session' })
+          if (!callId) return yield* new RouteRequestError({ status: 400, detail: 'missing callId' })
+          const locale: 'en' | 'zh' = body.locale === 'zh' ? 'zh' : 'en'
+
+          const pendingStore = yield* PendingReviewService
+          const pending = yield* pendingStore.get(session, callId)
+          if (pending === null) {
+            return yield* new RouteRequestError({ status: 404, detail: 'No active pending review for this call' })
+          }
+          const explainStore = yield* ExplainContextService
+          const snapshot = explainStore.getCapturedRequest(session)
+          if (snapshot === null) {
+            return yield* new RouteRequestError({
+              status: 409,
+              detail: 'No active session model context is available to explain this call',
+            })
+          }
+          const callContext = explainStore.getCall(session, callId)
+          const callSignal = explainStore.getCallSignal(session, callId)
+          if (callSignal?.aborted) {
+            return yield* new RouteRequestError({ status: 409, detail: 'Pending approval already settled' })
+          }
+          const store = yield* SettingsStore
+          const state = yield* ReviewRuntimeState
+          const holder = yield* store.snapshot
+          const effectiveSignal = callSignal ? AbortSignal.any([request.signal, callSignal]) : request.signal
+          const effectiveTimeoutMs =
+            typeof pending.ptcDeadlineAt === 'number' && Number.isFinite(pending.ptcDeadlineAt)
+              ? Math.min(holder.settings.timeoutMs, Math.max(2000, pending.ptcDeadlineAt - Date.now()))
+              : holder.settings.timeoutMs
+          const response = yield* runTracked(
+            state.routeFibers,
+            explainPendingEffect({
+              ctx,
+              store: explainStore,
+              snapshot,
+              pending,
+              callContext,
+              locale,
+              timeoutMs: effectiveTimeoutMs,
+              signal: effectiveSignal,
+            }),
+          )
+          return jsonResponse(response)
         }),
     },
     {

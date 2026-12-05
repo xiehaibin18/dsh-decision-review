@@ -71,6 +71,7 @@ export function makeHost(options = {}) {
     },
     get(key) {
       if (key === 'profileContext') return options.profileContext
+      if (key === 'ptcRuntime') return options.ptcRuntime
       return undefined
     },
     inject(_dependencies, setup) {

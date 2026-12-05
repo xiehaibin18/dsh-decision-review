@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import {
   TEST_SCENARIO_NAMES,
   type ConfigResponse,
+  type ExemptToolResponse,
   type SaveResponse,
   type SettingsIssue,
   type TestResponse,
@@ -14,7 +15,7 @@ import {
   SettingsValidationError,
   type StoredSettings,
 } from '../src/server/settings.js'
-import { fixturePendingReview, fixtureSettings, fixtureStats, fixtureTest } from './fixtures.js'
+import { fixtureExplain, fixturePendingReview, fixtureSettings, fixtureStats, fixtureTest } from './fixtures.js'
 import { isSceneId, type PreviewSession } from './scenes.js'
 
 interface FixtureSession extends PreviewSession {
@@ -81,7 +82,7 @@ export function createPreviewService() {
     }
 
     const match =
-      /^\/api\/preview\/sessions\/([^/]+)(?:\/(recover|decision-review\/(?:config|save|test|stats|pending)))?$/.exec(
+      /^\/api\/preview\/sessions\/([^/]+)(?:\/(recover|decision-review\/(?:config|save|test|stats|pending|exempt-tool|explain)))?$/.exec(
         url.pathname,
       )
     if (!match) throw new PreviewError(404, 'Unknown preview route')
@@ -108,7 +109,11 @@ export function createPreviewService() {
     // Snapshot the operation's settings and fault at dispatch, matching an in-flight HTTP request.
     const stored = session.stored
     const failing = !session.recovered && session.scene === `${operation === 'config' ? 'load' : operation}-error`
-    await delay(session.scene === 'slow' ? (operation === 'stats' ? 1000 : 2000) : 120, undefined, { signal })
+    await delay(
+      session.scene === 'slow' ? (operation === 'stats' ? 1000 : 2000) : operation === 'explain' ? 480 : 120,
+      undefined,
+      { signal },
+    )
     signal.throwIfAborted()
     if (failing) throw new PreviewError(503, `Synthetic ${operation} failure`)
 
@@ -163,6 +168,42 @@ export function createPreviewService() {
         if (!sessionId) throw new PreviewError(400, 'missing session')
         const callId = url.searchParams.get('callId')
         return json({ pending: callId ? fixturePendingReview(sessionId, callId) : null })
+      }
+      case 'exempt-tool': {
+        if (stored.problems.length > 0) {
+          throw new PreviewError(409, 'Fix the stored settings before modifying exempt tools', {
+            code: 'stored_invalid',
+          })
+        }
+        const tool = typeof body?.tool === 'string' ? body.tool.trim() : ''
+        if (!tool) throw new PreviewError(400, 'missing tool')
+        const already = stored.settings.exemptTools.includes(tool)
+        const nextList = already ? stored.settings.exemptTools : [...stored.settings.exemptTools, tool]
+        let settings
+        try {
+          settings = normalizeSettings(mergeSettingsUpdate(stored.settings, { exemptTools: nextList }), {
+            strict: true,
+          })
+        } catch (error) {
+          if (!(error instanceof SettingsValidationError)) throw error
+          throw new PreviewError(400, error.message, error.issue)
+        }
+        session.stored = { settings, problems: [], damaged: false }
+        return json({
+          ok: true,
+          tool,
+          added: !already,
+          settings: publicSettings(settings),
+        } satisfies ExemptToolResponse)
+      }
+      case 'explain': {
+        const sessionId = typeof body?.session === 'string' ? body.session : ''
+        const callId = typeof body?.callId === 'string' ? body.callId : ''
+        if (!sessionId || !callId || !fixturePendingReview(sessionId, callId)) {
+          throw new PreviewError(404, 'No active pending review for this call')
+        }
+        const locale = body?.locale === 'en' ? 'en' : 'zh'
+        return json(fixtureExplain(sessionId, locale))
       }
       default:
         throw new PreviewError(404, 'Unknown preview operation')

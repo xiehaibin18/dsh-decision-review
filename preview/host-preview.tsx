@@ -25,6 +25,7 @@ const HOST_TEXT = {
     approvalDesc: '宿主官方审批卡片（负责允许 / 拒绝操作）',
     allowOnce: '仅本次允许',
     reject: '拒绝',
+    resetDemo: '重置此审批演示',
     switching: '正在切换场景…',
     newSession: '新会话',
     search: '搜索',
@@ -49,6 +50,7 @@ const HOST_TEXT = {
     approvalDesc: 'Host approval card (handles Allow / Reject actions)',
     allowOnce: 'Allow once',
     reject: 'Reject',
+    resetDemo: 'Reset demo',
     switching: 'Switching scenes…',
     newSession: 'New session',
     search: 'Search',
@@ -251,11 +253,21 @@ function ConversationApproval({
   const text = HOST_TEXT[language]
   const { t, resolveText } = previewLocale(language)
   const [outcome, setOutcome] = useState<'allowed-once' | 'rejected' | null>(null)
+  const [demoRun, setDemoRun] = useState(0)
   const callId = approvalCaseCallId(approvalCase)
-  const toolName = approvalCase === 'edit-delete' ? 'edit' : 'bash'
+  const toolName =
+    approvalCase === 'edit-delete'
+      ? 'edit'
+      : approvalCase === 'pmr-custom'
+        ? 'pmr.markdown'
+        : approvalCase === 'security'
+          ? 'plugin_manager'
+          : approvalCase === 'conflict'
+            ? 'write'
+            : 'bash'
   const approval: HostPendingApproval = {
     kind: 'approval',
-    key: `preview-approval-${approvalCase}`,
+    key: `preview-approval-${approvalCase}-${demoRun}`,
     toolName,
     callId,
     reason: `Auto review deferred tool "${toolName}" to the user: preview`,
@@ -289,8 +301,36 @@ function ConversationApproval({
           />
         )}
         {outcome && (
-          <div className="preview-context" role="status" style={{ textAlign: 'center', fontSize: 12, padding: 6 }}>
-            {outcome === 'allowed-once' ? text.allowOnce : text.reject}
+          <div
+            role="status"
+            style={{
+              display: 'flex',
+              justifyContent: 'center',
+              alignItems: 'center',
+              gap: 10,
+              fontSize: 12,
+              padding: 6,
+            }}
+          >
+            <span>{outcome === 'allowed-once' ? text.allowOnce : text.reject}</span>
+            <button
+              type="button"
+              style={{
+                padding: '2px 8px',
+                borderRadius: 6,
+                border: '1px solid currentColor',
+                background: 'transparent',
+                color: 'inherit',
+                font: 'inherit',
+                cursor: 'pointer',
+              }}
+              onClick={() => {
+                setOutcome(null)
+                setDemoRun((value) => value + 1)
+              }}
+            >
+              {text.resetDemo}
+            </button>
           </div>
         )}
       </div>

@@ -5,18 +5,34 @@ import {
 } from '@xiehaibin18/dsh-plugin-dev/appearance'
 import { useEffect, useRef, useState } from 'react'
 import { PreviewCanvas } from './canvas.js'
-import { APPROVAL_CASES, type ApprovalCaseId } from './fixtures.js'
+import { APPROVAL_CASES, isApprovalCaseId, type ApprovalCaseId } from './fixtures.js'
 import { APPROVAL_SLOT, CONFIG_SLOT, STATS_SLOT, HostPreview, type PreviewSlot } from './host-preview.js'
 import { createSession, deleteSession, recoverSession, type ActiveSession } from './http.js'
 import { SCENES, type SceneId } from './scenes.js'
+
+function initialSlotFromUrl(): PreviewSlot {
+  const param = new URLSearchParams(window.location.search).get('slot')
+  if (param === STATS_SLOT || param === APPROVAL_SLOT || param === CONFIG_SLOT) return param
+  return CONFIG_SLOT
+}
+
+function initialApprovalCaseFromUrl(): ApprovalCaseId {
+  const param = new URLSearchParams(window.location.search).get('case')
+  return isApprovalCaseId(param) ? param : 'pmr-custom'
+}
+
+function initialThemeFromUrl(): PreviewTheme {
+  const param = new URLSearchParams(window.location.search).get('theme')
+  return param === 'dark' ? 'dark' : 'light'
+}
 
 export function PreviewApp({ initialSession }: { initialSession: ActiveSession }) {
   const [session, setSession] = useState<ActiveSession | null>(initialSession)
   const [scene, setScene] = useState<SceneId>(initialSession.scene)
   const [language, setLanguage] = useState<PreviewLanguage>('zh')
-  const [theme, setTheme] = useState<PreviewTheme>('light')
-  const [slot, setSlot] = useState<PreviewSlot>(CONFIG_SLOT)
-  const [approvalCase, setApprovalCase] = useState<ApprovalCaseId>('security')
+  const [theme, setTheme] = useState<PreviewTheme>(initialThemeFromUrl)
+  const [slot, setSlot] = useState<PreviewSlot>(initialSlotFromUrl)
+  const [approvalCase, setApprovalCase] = useState<ApprovalCaseId>(initialApprovalCaseFromUrl)
   const [error, setError] = useState('')
   const [recovered, setRecovered] = useState(false)
   const [reload, setReload] = useState(0)

@@ -3,6 +3,7 @@ import type { PropsRenderFactories } from '@deepseek-ai/dsh-client-ui-slots/clie
 import * as React from 'react'
 import {
   formatVisibleWorkdir,
+  NON_QUICK_EXEMPT_TOOLS,
   type DenialExplanation,
   type PendingDecisionScores,
   type PendingReview,
@@ -154,12 +155,39 @@ function buildSignalRows(t: Translate, scores: PendingDecisionScores, why: Denia
   return rows.sort((a, b) => Number(b.triggered) - Number(a.triggered) || Number(b.notable) - Number(a.notable))
 }
 
+export interface ExplainUiState {
+  status: 'idle' | 'loading' | 'ready' | 'error'
+  text?: string
+  ms?: number
+  cacheHitRate?: number | null
+  error?: string
+}
+
 export interface ApprovalActionHandlers {
   answered: boolean
+  exempting?: boolean
+  canQuickExempt?: boolean
   onAllow: () => void
   onReject: () => void
+  onExemptAndAllow?: () => void
+  explain?: ExplainUiState
+  onExplain?: () => void
+  actionError?: string | null
   requestKey?: string
 }
+
+function formatExplainDuration(ms: number): string {
+  const rounded = Math.max(0, Math.round(ms))
+  if (rounded < 1_000) return `${rounded} ms`
+  return `${(rounded / 1_000).toFixed(1).replace(/\.0$/, '')} s`
+}
+
+function remainingSeconds(deadlineAt: number | null | undefined, now: number): number | null {
+  if (typeof deadlineAt !== 'number' || !Number.isFinite(deadlineAt)) return null
+  return Math.max(0, Math.ceil((deadlineAt - now) / 1000))
+}
+
+const PTC_URGENT_SECONDS = 30
 
 export interface PendingApprovalCardProps {
   t: Translate
@@ -172,6 +200,21 @@ export interface PendingApprovalCardProps {
 export function PendingApprovalCard({ t, resolveText, pending, actions }: PendingApprovalCardProps) {
   const [expanded, setExpanded] = React.useState(true)
   const [showAllScores, setShowAllScores] = React.useState(false)
+  const hasPtcDeadline = typeof pending.ptcDeadlineAt === 'number' && Number.isFinite(pending.ptcDeadlineAt)
+  const [tickNow, setTickNow] = React.useState(() => Date.now())
+
+  React.useEffect(() => {
+    if (!hasPtcDeadline || actions?.answered) return
+    setTickNow(Date.now())
+    const timer = globalThis.setInterval(() => {
+      setTickNow(Date.now())
+    }, 500)
+    return () => globalThis.clearInterval(timer)
+  }, [hasPtcDeadline, pending.ptcDeadlineAt, actions?.answered])
+
+  const ptcRemainingSec = hasPtcDeadline
+    ? remainingSeconds(pending.ptcDeadlineAt, Math.max(tickNow, pending.createdAt))
+    : null
 
   const collapsed = !expanded
   const rule = matchedRuleInfo(pending.why)
@@ -363,28 +406,141 @@ export function PendingApprovalCard({ t, resolveText, pending, actions }: Pendin
             )}
           </CollapsiblePanel>
         </Collapsible>
+        {actions?.explain && (actions.explain.status === 'ready' || actions.explain.status === 'error') && (
+          <div
+            className="decision-review-approval-explain"
+            data-state={actions.explain.status}
+            role={actions.explain.status === 'error' ? 'alert' : 'status'}
+          >
+            <div className="decision-review-approval-explain-head">
+              <span className="decision-review-approval-explain-title">
+                <SparkleIcon />
+                <span>{t('approval.explain.title')}</span>
+              </span>
+              {actions.explain.status === 'ready' && actions.explain.ms !== undefined && (
+                <span className="decision-review-approval-explain-meta">
+                  {actions.explain.cacheHitRate !== null && actions.explain.cacheHitRate !== undefined
+                    ? t('approval.explain.meta', {
+                        rate: actions.explain.cacheHitRate,
+                        time: formatExplainDuration(actions.explain.ms),
+                      })
+                    : formatExplainDuration(actions.explain.ms)}
+                </span>
+              )}
+            </div>
+            <p className="decision-review-approval-explain-text">
+              {actions.explain.status === 'ready'
+                ? actions.explain.text
+                : t('approval.explain.error', { detail: actions.explain.error ?? '' })}
+            </p>
+          </div>
+        )}
+        {actions?.actionError && (
+          <p className="decision-review-approval-action-error" role="alert">
+            {actions.actionError}
+          </p>
+        )}
         {actions && (
           <div className="decision-review-approval-actions">
-            <Button
-              variant="outline"
-              className="decision-review-approval-reject"
-              disabled={actions.answered}
-              onClick={actions.onReject}
-            >
-              {t('approval.reject')}
-            </Button>
-            <Button
-              variant="default"
-              className="decision-review-approval-allow"
-              disabled={actions.answered}
-              onClick={actions.onAllow}
-            >
-              {t('approval.allowOnce')}
-            </Button>
+            <div className="decision-review-approval-actions-aux">
+              {actions.onExplain && actions.explain?.status !== 'ready' && (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="decision-review-approval-explain-btn"
+                  disabled={actions.answered || actions.exempting || actions.explain?.status === 'loading'}
+                  onClick={actions.onExplain}
+                >
+                  <SparkleIcon />
+                  <span>
+                    {actions.explain?.status === 'loading'
+                      ? t('approval.explain.loading')
+                      : actions.explain?.status === 'error'
+                        ? t('approval.explain.retry')
+                        : t('approval.explain')}
+                  </span>
+                </Button>
+              )}
+            </div>
+            <div className="decision-review-approval-actions-decision">
+              <Button
+                variant="outline"
+                className="decision-review-approval-reject"
+                data-urgent={ptcRemainingSec !== null && ptcRemainingSec <= PTC_URGENT_SECONDS ? 'true' : undefined}
+                title={ptcRemainingSec !== null ? t('approval.reject.countdownTitle') : undefined}
+                disabled={actions.answered || actions.exempting}
+                onClick={actions.onReject}
+              >
+                {ptcRemainingSec !== null
+                  ? t('approval.reject.countdown', { seconds: ptcRemainingSec })
+                  : t('approval.reject')}
+              </Button>
+              {actions.canQuickExempt && actions.onExemptAndAllow && (
+                <Button
+                  variant="outline"
+                  className="decision-review-approval-exempt"
+                  title={t('approval.exemptAndAllow.title', { tool: pending.tool })}
+                  disabled={actions.answered || actions.exempting}
+                  onClick={actions.onExemptAndAllow}
+                >
+                  <ShieldPlusIcon />
+                  <span>{actions.exempting ? t('approval.exempting') : t('approval.exemptAndAllow')}</span>
+                </Button>
+              )}
+              <Button
+                variant="default"
+                className="decision-review-approval-allow"
+                disabled={actions.answered || actions.exempting}
+                onClick={actions.onAllow}
+              >
+                {t('approval.allowOnce')}
+              </Button>
+            </div>
           </div>
         )}
       </div>
     </section>
+  )
+}
+
+function SparkleIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="decision-review-approval-btn-icon"
+    >
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+      <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+    </svg>
+  )
+}
+
+function ShieldPlusIcon() {
+  return (
+    <svg
+      aria-hidden="true"
+      width="13"
+      height="13"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className="decision-review-approval-btn-icon"
+    >
+      <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
+      <path d="M12 8v6" />
+      <path d="M9 11h6" />
+    </svg>
   )
 }
 
@@ -521,15 +677,22 @@ function UnifiedApprovalFlow({
   const callId = approval.callId
   const [loaded, setLoaded] = React.useState<LoadedPending | null>(null)
   const [answered, setAnswered] = React.useState(false)
+  const [exempting, setExempting] = React.useState(false)
+  const [actionError, setActionError] = React.useState<string | null>(null)
+  const [explain, setExplain] = React.useState<ExplainUiState>({ status: 'idle' })
   const waiting = React.useRef(false)
   const active = React.useRef(true)
   const composing = React.useRef(false)
   const compositionEnded = React.useRef(false)
+  const explainController = React.useRef<AbortController | null>(null)
+  const exemptController = React.useRef<AbortController | null>(null)
 
   React.useEffect(() => {
     active.current = true
     return () => {
       active.current = false
+      explainController.current?.abort()
+      exemptController.current?.abort()
     }
   }, [])
 
@@ -558,11 +721,65 @@ function UnifiedApprovalFlow({
     if (waiting.current || !approval.answerable) return
     waiting.current = true
     setAnswered(true)
+    setActionError(null)
     void approval.answer(outcome).catch(() => {
       if (!active.current || !approval.answerable) return
       waiting.current = false
       setAnswered(false)
     })
+  }
+
+  const handleExplain = (): void => {
+    if (!sessionId || !callId || !api.explainPending || explain.status === 'loading') return
+    explainController.current?.abort()
+    const controller = new AbortController()
+    explainController.current = controller
+    const locale: 'en' | 'zh' = resolveText({ en: 'en', zh: 'zh' }) === 'zh' ? 'zh' : 'en'
+    setExplain({ status: 'loading' })
+    api.explainPending(sessionId, callId, locale, controller.signal).then(
+      (result) => {
+        if (controller.signal.aborted || !active.current) return
+        setExplain({
+          status: 'ready',
+          text: result.explanation,
+          ms: result.ms,
+          cacheHitRate: result.usage?.cacheHitRate ?? null,
+        })
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted || !active.current) return
+        setExplain({
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+        })
+      },
+    )
+  }
+
+  const handleExemptAndAllow = (tool: string): void => {
+    if (waiting.current || exempting || !approval.answerable || !api.exemptTool) return
+    exemptController.current?.abort()
+    const controller = new AbortController()
+    exemptController.current = controller
+    setExempting(true)
+    setActionError(null)
+    api.exemptTool(tool, controller.signal).then(
+      () => {
+        if (controller.signal.aborted || !active.current) return
+        setExempting(false)
+        submit('allowed-once')
+      },
+      (err: unknown) => {
+        if (controller.signal.aborted || !active.current) return
+        setExempting(false)
+        setActionError(
+          t('approval.exempt.error', {
+            tool,
+            detail: err instanceof Error ? err.message : String(err),
+          }),
+        )
+      },
+    )
   }
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
@@ -697,9 +914,15 @@ function UnifiedApprovalFlow({
         pending={activePending}
         actions={{
           answered,
+          exempting,
+          canQuickExempt: Boolean(api.exemptTool) && !NON_QUICK_EXEMPT_TOOLS.has(activePending.tool),
           requestKey: approval.key,
           onAllow: () => submit('allowed-once'),
           onReject: () => submit('rejected'),
+          onExemptAndAllow: api.exemptTool ? () => handleExemptAndAllow(activePending.tool) : undefined,
+          explain,
+          onExplain: api.explainPending ? handleExplain : undefined,
+          actionError,
         }}
       />
     </div>

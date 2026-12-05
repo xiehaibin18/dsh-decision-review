@@ -4,8 +4,14 @@ import { Context, Effect, FiberSet, Layer } from 'effect'
 import type { PendingReview, ReviewStats } from '../shared/contracts.js'
 import { createDecisionDiagnostics } from './decisions-engine.js'
 import { RouteRequestError, SettingsValidationError } from './errors.js'
+import { createExplainContextStore, type ExplainContextStore } from './explain-engine.js'
 import { errorCode } from './json.js'
-import { createPendingReviewStore, type PendingReviewStore } from './pending-store.js'
+import {
+  createPendingReviewStore,
+  createPtcDeadlineTracker,
+  type PendingReviewStore,
+  type PtcDeadlineTracker,
+} from './pending-store.js'
 import {
   loadSettings,
   mergeSettingsUpdate,
@@ -149,6 +155,7 @@ export class ReviewRuntimeState extends Context.Service<
     readonly stopAccepting: () => void
     readonly activeCount: () => number
     readonly shownSchemasFor: (session: Session) => ShownSchemas
+    readonly ptcDeadlines: PtcDeadlineTracker
   }
 >()('@local/decision-review/ReviewRuntimeState') {
   static readonly layer = Layer.effect(
@@ -157,6 +164,7 @@ export class ReviewRuntimeState extends Context.Service<
       const reviewFibers = yield* FiberSet.make()
       const routeFibers = yield* FiberSet.make()
       const shownBySession = new WeakMap<Session, ShownSchemas>()
+      const ptcDeadlines = createPtcDeadlineTracker()
       let accepting = true
       return ReviewRuntimeState.of({
         reviewFibers,
@@ -174,13 +182,27 @@ export class ReviewRuntimeState extends Context.Service<
           }
           return shown
         },
+        ptcDeadlines,
       })
     }),
   )
 }
 
+export class ExplainContextService extends Context.Service<ExplainContextService, ExplainContextStore>()(
+  '@local/decision-review/ExplainContextService',
+) {
+  static layer(store?: ExplainContextStore) {
+    return Layer.sync(ExplainContextService, () => ExplainContextService.of(store ?? createExplainContextStore()))
+  }
+}
+
 export type PluginServices =
-  SettingsStore | ReviewTrailService | PendingReviewService | DecisionDiagnosticsService | ReviewRuntimeState
+  | SettingsStore
+  | ReviewTrailService
+  | PendingReviewService
+  | ExplainContextService
+  | DecisionDiagnosticsService
+  | ReviewRuntimeState
 
 export function makePluginServicesLayer(
   profileDirectory: string,
@@ -193,6 +215,7 @@ export function makePluginServicesLayer(
     SettingsStore.layer(settingsPath, initialSettings),
     trailLayer,
     PendingReviewService.layer(),
+    ExplainContextService.layer(),
     diagnosticsLayer,
     ReviewRuntimeState.layer,
   )

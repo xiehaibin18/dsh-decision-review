@@ -63,11 +63,13 @@ export function buildPendingReview(
   decision: DeniedReview,
   answers: unknown,
   settings: Settings,
+  ptcDeadlineAt?: number | null,
 ): PendingReview {
   return {
     callId: String(exec.callId),
     tool: exec.name,
     isPtcInner: exec.parent !== undefined,
+    ...(typeof ptcDeadlineAt === 'number' && Number.isFinite(ptcDeadlineAt) ? { ptcDeadlineAt } : {}),
     engine: settings.engine,
     risk: decision.risk,
     why: decision.why,
@@ -107,6 +109,54 @@ function deleteEntry(bySession: Map<string, Map<string, PendingReview>>, session
   if (!calls) return
   calls.delete(callId)
   if (calls.size === 0) bySession.delete(sessionKey)
+}
+
+export interface PtcDeadlineTracker {
+  /** Record the start of one outer `run_code` execution and its elapsed budget. */
+  start(sessionId: string, rootCallId: string, budgetMs: number, now?: number): number
+  /** Reset the countdown start after an outer `run_code` pre-flight approval settles. */
+  refresh(sessionId: string, rootCallId: string, now?: number): void
+  /** Read the estimated expiration timestamp (ms) for an active `run_code` call. */
+  get(sessionId: string, rootCallId: string): number | null
+  clear(sessionId: string, rootCallId: string): void
+  clearAll(): void
+}
+
+/** Track active outer PTC `run_code` elapsed deadlines keyed by `(sessionId, rootCallId)`. */
+export function createPtcDeadlineTracker(): PtcDeadlineTracker {
+  const bySession = new Map<string, Map<string, { budgetMs: number; deadlineAt: number }>>()
+
+  return {
+    start(sessionId, rootCallId, budgetMs, now = Date.now()) {
+      const key = normalizeSessionId(sessionId)
+      const id = String(rootCallId)
+      let calls = bySession.get(key)
+      if (!calls) {
+        calls = new Map()
+        bySession.set(key, calls)
+      }
+      const deadlineAt = now + budgetMs
+      calls.set(id, { budgetMs, deadlineAt })
+      return deadlineAt
+    },
+    refresh(sessionId, rootCallId, now = Date.now()) {
+      const entry = bySession.get(normalizeSessionId(sessionId))?.get(String(rootCallId))
+      if (entry) entry.deadlineAt = now + entry.budgetMs
+    },
+    get(sessionId, rootCallId) {
+      return bySession.get(normalizeSessionId(sessionId))?.get(String(rootCallId))?.deadlineAt ?? null
+    },
+    clear(sessionId, rootCallId) {
+      const key = normalizeSessionId(sessionId)
+      const calls = bySession.get(key)
+      if (!calls) return
+      calls.delete(String(rootCallId))
+      if (calls.size === 0) bySession.delete(key)
+    },
+    clearAll() {
+      bySession.clear()
+    },
+  }
 }
 
 /** Instance-owned in-memory store separating staged reviews from active approval waits. */

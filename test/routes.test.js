@@ -67,6 +67,8 @@ describe('Connection routes', () => {
       '/api/decision-review/save': ['POST'],
       '/api/decision-review/stats': ['GET'],
       '/api/decision-review/pending': ['GET'],
+      '/api/decision-review/exempt-tool': ['POST'],
+      '/api/decision-review/explain': ['POST'],
       '/api/decision-review/test': ['POST'],
     })
     for (const route of host.routes.values()) expect(route.requestBody).toBe('buffered')

@@ -669,6 +669,176 @@ describe('composer approval stats pill', () => {
     },
   )
 
+  test.serial(
+    'supports Explain and Whitelist & allow on custom tools while hiding quick whitelist on core tools',
+    async () => {
+      await openClient()
+      const customPending = {
+        callId: 'call-pmr-1',
+        tool: 'pmr.markdown',
+        isPtcInner: true,
+        engine: 'decisions',
+        risk: 'medium',
+        why: { code: 'conflict', confidence: 0.83, pred: 'production_effect', value: 0.96 },
+        display: { en: 'classified as low risk, but production effect reaches 0.96', zh: '影响生产达到 0.96' },
+        action: { kind: 'tool', target: 'pmr.markdown', detail: '{"markdown":"ok"}' },
+        scores: null,
+        createdAt: 1732150000000,
+      }
+      const bashPending = {
+        ...customPending,
+        callId: 'call-bash-1',
+        tool: 'bash',
+        action: { kind: 'command', detail: 'ls -la' },
+      }
+
+      const exemptCalls = []
+      const explainCalls = []
+      fetchStats.mockImplementation(async (url, init) => {
+        if (url.startsWith('/api/decision-review/pending?')) {
+          if (url.includes('callId=call-pmr-1')) return Response.json({ pending: customPending })
+          if (url.includes('callId=call-bash-1')) return Response.json({ pending: bashPending })
+          return Response.json({ pending: null })
+        }
+        if (url === '/api/decision-review/explain') {
+          explainCalls.push(JSON.parse(init.body))
+          return Response.json({
+            ok: true,
+            explanation: 'Renders the reply Markdown inside the local chat UI with no file or network changes.',
+            ms: 860,
+            usage: { inputTokens: 10000, cachedTokens: 9800, outputTokens: 28, cacheHitRate: 98 },
+          })
+        }
+        if (url === '/api/decision-review/exempt-tool') {
+          exemptCalls.push(JSON.parse(init.body))
+          return Response.json({
+            ok: true,
+            tool: 'pmr.markdown',
+            added: true,
+            settings: { exemptTools: ['pmr.markdown'] },
+          })
+        }
+        return statsResponse()
+      })
+
+      // Core tool (bash): hides Whitelist & allow, keeps Explain.
+      const bashApproval = {
+        kind: 'approval',
+        key: 'approval-bash',
+        toolName: 'bash',
+        callId: 'call-bash-1',
+        reason: 'Auto review deferred tool "bash" to the user: check',
+        answerable: true,
+        answer: mock(async () => {}),
+      }
+      await client.render(COMPOSER_SLOT, { sessionId: 'session-x', matched: bashApproval })
+      expect(client.button('Explain')).toBeDefined()
+      expect(client.button('Whitelist & allow')).toBeUndefined()
+
+      // Custom tool (pmr.markdown): shows both Explain and Whitelist & allow.
+      const pmrApproval = {
+        kind: 'approval',
+        key: 'approval-pmr',
+        toolName: 'pmr.markdown',
+        callId: 'call-pmr-1',
+        reason: 'Auto review deferred tool "pmr.markdown" to the user: check',
+        answerable: true,
+        answer: mock(async () => {}),
+      }
+      await client.render(COMPOSER_SLOT, { sessionId: 'session-x', matched: pmrApproval })
+      expect(client.button('Whitelist & allow')).toBeDefined()
+
+      // Clicking Explain fetches explanation without answering the approval.
+      await act(async () => client.button('Explain').click())
+      expect(explainCalls).toEqual([{ session: 'x', callId: 'call-pmr-1', locale: 'en' }])
+      expect(pmrApproval.answer).toHaveBeenCalledTimes(0)
+      expect(client.container.textContent).toContain('Renders the reply Markdown inside the local chat UI')
+      expect(client.container.textContent).toContain('Cache 98% · 860 ms')
+      expect(client.button('Explain')).toBeUndefined()
+
+      // Clicking Whitelist & allow saves the exempt tool first, then calls approval.answer('allowed-once').
+      await act(async () => client.button('Whitelist & allow').click())
+      expect(exemptCalls).toEqual([{ tool: 'pmr.markdown' }])
+      expect(pmrApproval.answer).toHaveBeenCalledTimes(1)
+      expect(pmrApproval.answer).toHaveBeenCalledWith('allowed-once')
+    },
+  )
+
+  test.serial('shows PTC timeout countdown on the Reject button and omits it for non-PTC calls', async () => {
+    await openClient()
+    const urgentDeadline = Date.now() + 24_400
+    const baseReview = {
+      tool: 'bash',
+      engine: 'decisions',
+      risk: 'medium',
+      why: { code: 'conflict', confidence: 0.46, pred: 'production_effect', value: 0.98 },
+      display: { en: 'production effect reaches 0.98', zh: '影响生产达到 0.98' },
+      action: { kind: 'command', detail: 'uptime' },
+      scores: null,
+      createdAt: Date.now(),
+    }
+    const nonPtcReview = {
+      ...baseReview,
+      callId: 'call-non-ptc',
+      isPtcInner: false,
+    }
+    const ptcReview = {
+      ...baseReview,
+      callId: 'call-ptc-countdown',
+      isPtcInner: true,
+      ptcDeadlineAt: urgentDeadline,
+    }
+    fetchStats.mockImplementation(async (url) => {
+      const parsed = new URL(url, 'http://localhost')
+      if (parsed.pathname === '/api/decision-review/pending') {
+        const callId = parsed.searchParams.get('callId')
+        if (callId === 'call-non-ptc') return Response.json({ pending: nonPtcReview })
+        if (callId === 'call-ptc-countdown') return Response.json({ pending: ptcReview })
+      }
+      return Response.json({ pending: null })
+    })
+
+    // Non-PTC call: plain Reject label, no countdown title or urgent flag.
+    await client.render(COMPOSER_SLOT, {
+      sessionId: 'session-x',
+      matched: {
+        kind: 'approval',
+        key: 'approval-non-ptc',
+        toolName: 'bash',
+        callId: 'call-non-ptc',
+        reason: 'Auto review deferred tool "bash" to the user: check',
+        answerable: true,
+        answer: mock(async () => {}),
+      },
+    })
+    const plainReject = client.container.querySelector('.decision-review-approval-reject')
+    expect(plainReject?.textContent).toBe('Reject')
+    expect(plainReject?.getAttribute('data-urgent')).toBeNull()
+    expect(plainReject?.getAttribute('title')).toBeNull()
+
+    // PTC call with urgent deadline: Reject (XXs) in en, 拒绝（XXs） in zh, with urgent flag and tooltip.
+    const ptcApproval = {
+      kind: 'approval',
+      key: 'approval-ptc-countdown',
+      toolName: 'bash',
+      callId: 'call-ptc-countdown',
+      reason: 'Auto review deferred tool "bash" to the user: check',
+      answerable: true,
+      answer: mock(async () => {}),
+    }
+    await client.render(COMPOSER_SLOT, { sessionId: 'session-x', matched: ptcApproval })
+    const enReject = client.container.querySelector('.decision-review-approval-reject')
+    expect(enReject?.textContent).toMatch(/^Reject \((2[0-5])s\)$/)
+    expect(enReject?.getAttribute('data-urgent')).toBe('true')
+    expect(enReject?.getAttribute('title')).toContain('PTC timeout')
+
+    client.language = 'zh'
+    await client.render(COMPOSER_SLOT, { sessionId: 'session-x', matched: ptcApproval })
+    const zhReject = client.container.querySelector('.decision-review-approval-reject')
+    expect(zhReject?.textContent).toMatch(/^拒绝（(2[0-5])s）$/)
+    expect(zhReject?.getAttribute('title')).toContain('PTC 超时倒计时')
+  })
+
   test.serial('renders a live status badge only for Decision Review in plugins.detail.badge', async () => {
     await openClient()
     fetchStats.mockResolvedValue(

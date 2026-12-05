@@ -2,6 +2,8 @@ import {
   API_BASE,
   SETTINGS_ISSUE_CODES,
   type ConfigResponse,
+  type ExemptToolResponse,
+  type ExplainResponse,
   type PendingReview,
   type PendingReviewResponse,
   type ReviewStats,
@@ -17,6 +19,8 @@ export interface ReviewApi {
   runSmokeTest(signal: AbortSignal): Promise<TestResponse>
   getStats(sessionId: string, signal: AbortSignal): Promise<ReviewStats | null>
   getPending(sessionId: string, callId: string, signal: AbortSignal): Promise<PendingReview | null>
+  exemptTool?(tool: string, signal: AbortSignal): Promise<ExemptToolResponse>
+  explainPending?(sessionId: string, callId: string, locale: 'en' | 'zh', signal: AbortSignal): Promise<ExplainResponse>
 }
 
 type ApiErrorKey = 'load.error' | 'save.error' | 'test.error'
@@ -50,6 +54,13 @@ export function createReviewApi(base = API_BASE): ReviewApi {
       const payload = (await res.json()) as PendingReviewResponse
       return payload?.pending ?? null
     },
+    exemptTool: (tool, signal) => requestJson<ExemptToolResponse>(base + '/exempt-tool', signal, { tool }),
+    explainPending: (sessionId, callId, locale, signal) =>
+      requestJson<ExplainResponse>(base + '/explain', signal, {
+        session: sessionId.replace(/^session-/, ''),
+        callId,
+        locale,
+      }),
   }
 }
 
