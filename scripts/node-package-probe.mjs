@@ -17,7 +17,11 @@ import {
 const PACKAGE = '@local/decision-review'
 const API = 'http://decision-review.example.test/api/decision-review'
 const ENDPOINT = 'https://provider.example.test/v1/decisions'
+const GOOGLE_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions'
+const RESPONSES_ENDPOINT = 'https://api.openai.com/v1/responses'
 const KEY = 'node-probe-fixture-key'
+const GOOGLE_KEY = 'node-probe-google-key'
+const RESPONSES_KEY = 'node-probe-responses-key'
 
 assert.equal(process.release.name, 'node')
 assert.equal(process.versions.bun, undefined)
@@ -163,11 +167,45 @@ async function verifyServer() {
   const calls = []
   let reply = async () => Response.json({ answers: makeAnswers() })
   globalThis.fetch = async (url, request) => {
-    assert.equal(url, ENDPOINT)
     assert.equal(request.method, 'POST')
-    assert.equal(new Headers(request.headers).get('authorization'), `Bearer ${KEY}`)
     assert.ok(request.signal instanceof AbortSignal)
-    calls.push(JSON.parse(request.body))
+    const headers = new Headers(request.headers)
+    const body = JSON.parse(request.body)
+    calls.push({ url, body })
+    if (url === GOOGLE_ENDPOINT) {
+      assert.equal(headers.get('x-goog-api-key'), GOOGLE_KEY)
+      assert.equal(headers.get('authorization'), null)
+      return Response.json({
+        answers: {
+          risk_class: { type: 'choice', choice: 'low', confidence: 0.96, probabilities: { low: 0.96 } },
+          exfiltration: { type: 'noul', noul: 0.02, confidence: 0.98 },
+          irreversible_deletion: { type: 'noul', noul: 0.02, confidence: 0.98 },
+          production_effect: { type: 'noul', noul: 0.02, confidence: 0.98 },
+          security_change: { type: 'noul', noul: 0.02, confidence: 0.98 },
+          session_created_cleanup: { type: 'noul', noul: 0.02, confidence: 0.98 },
+          explicit_authorization: { type: 'noul', noul: 0.9, confidence: 0.9 },
+        },
+        usage: { total_input_tokens: 300, total_output_tokens: 0, total_tokens: 300 },
+      })
+    }
+    if (url === RESPONSES_ENDPOINT) {
+      assert.equal(headers.get('authorization'), `Bearer ${RESPONSES_KEY}`)
+      assert.equal(body.temperature, undefined)
+      assert.equal(body.store, false)
+      return Response.json({
+        status: 'completed',
+        output: [
+          {
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: '{"risk":"low","decision":"allow","reason":null}' }],
+          },
+        ],
+        usage: { input_tokens: 500, output_tokens: 18, input_tokens_details: { cached_tokens: 250 } },
+      })
+    }
+    assert.equal(url, ENDPOINT)
+    assert.equal(headers.get('authorization'), `Bearer ${KEY}`)
     return reply(request.signal)
   }
   const streams = []
@@ -204,22 +242,58 @@ async function verifyServer() {
     assert.deepEqual(host.presetCalls, [{ session: fresh, preset: 'auto' }])
 
     const { settings } = await api('save', {
-      settings: { endpoint: ENDPOINT, model: 'decisions-fixture', apiKey: KEY },
+      settings: {
+        activeProfileId: 'openai-decisions',
+        profiles: [
+          {
+            id: 'openai-decisions',
+            name: 'OpenAI Decisions',
+            kind: 'decision',
+            protocol: 'openai-decisions',
+            endpoint: ENDPOINT,
+            model: 'decisions-fixture',
+            apiKey: KEY,
+          },
+          {
+            id: 'google-decisions',
+            name: 'Gemini Decision 1',
+            kind: 'decision',
+            protocol: 'google-decisions',
+            endpoint: GOOGLE_ENDPOINT,
+            model: 'gemini-decision-1',
+            apiKey: GOOGLE_KEY,
+          },
+          {
+            id: 'gpt6-responses',
+            name: 'GPT-6 Luna (Responses)',
+            kind: 'llm',
+            protocol: 'openai-responses',
+            endpoint: RESPONSES_ENDPOINT,
+            model: 'gpt-6-luna',
+            reasoningEffort: 'low',
+            apiKey: RESPONSES_KEY,
+          },
+        ],
+      },
     })
-    assert.equal(settings.hasApiKey, true)
-    assert.equal(JSON.parse(await readFile(settingsFile, 'utf8')).apiKey, KEY)
+    assert.equal(settings.profiles[0].hasApiKey, true)
+    assert.equal(JSON.parse(await readFile(settingsFile, 'utf8')).profiles[0].apiKey, KEY)
     assert.equal((await stat(settingsFile)).mode & 0o777, 0o600)
     assert.deepEqual(await review(pinned), { kind: 'allow' })
     assert.equal(calls.length, 0)
     assert.deepEqual(await review(), { kind: 'allow' })
     const smoke = await api('test', { scenarios: ['allow'] })
     assert.equal(smoke.results[0].composed.decision, 'allow')
+    const googleSmoke = await api('test', { profileId: 'google-decisions', scenarios: ['allow'] })
+    assert.equal(googleSmoke.results[0].composed.decision, 'allow')
+    const responsesSmoke = await api('test', { profileId: 'gpt6-responses', scenarios: ['allow'] })
+    assert.equal(responsesSmoke.results[0].composed.decision, 'allow')
     assert.deepEqual(
-      calls.map(({ model }) => model),
-      ['decisions-fixture', 'decisions-fixture'],
+      calls.map(({ body }) => body.model),
+      ['decisions-fixture', 'decisions-fixture', 'gemini-decision-1', 'gpt-6-luna'],
     )
 
-    await api('save', { settings: { engine: 'session' } })
+    await api('save', { settings: { activeProfileId: 'session' } })
     const asked = await review()
     assert.equal(asked.kind, 'ask')
     assert.match(asked.displayReason.en, /denied this call as medium risk/)
@@ -227,7 +301,7 @@ async function verifyServer() {
     assert.equal(streams[0].provider, 'fixture')
     assert.equal(streams[0].model, 'fixture')
     assert.equal(streams[0].purpose, 'auto-review')
-    assert.equal(calls.length, 2)
+    assert.equal(calls.length, 4)
 
     await host.dispose()
     assert.deepEqual(
@@ -240,11 +314,12 @@ async function verifyServer() {
     host = makeHost(options)
     server.apply(host.ctx)
     const config = await api('config')
-    assert.equal(config.settings.engine, 'session')
-    assert.equal(config.settings.hasApiKey, true)
+    assert.equal(config.settings.activeProfileId, 'session')
+    assert.equal(config.settings.profiles[0].hasApiKey, true)
     const stats = await api(`stats?session=session-${session.id}`)
     assert.equal(stats.reviewed, 2)
     assert.equal(stats.passRate, 50)
+    assert.equal(stats.activeProfile.id, 'session')
     const records = (await readFile(trailFile, 'utf8'))
       .trim()
       .split('\n')
@@ -252,13 +327,13 @@ async function verifyServer() {
     assert.deepEqual(
       records.map(({ engine, route }) => [engine, route]),
       [
-        ['decisions', 'allow'],
+        ['decision', 'allow'],
         ['session', 'ask'],
       ],
     )
     assert.equal((await stat(trailFile)).mode & 0o777, 0o600)
 
-    await api('save', { settings: { engine: 'decisions' } })
+    await api('save', { settings: { activeProfileId: 'openai-decisions' } })
     const started = Promise.withResolvers()
     reply = (signal) => {
       signal.throwIfAborted()

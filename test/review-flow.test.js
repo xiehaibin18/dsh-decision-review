@@ -19,9 +19,25 @@ describe('decisions engine through the approval entry point', () => {
   let profileDir
   let host
 
+  const BASE_DECISIONS_SETTINGS = {
+    activeProfileId: 'openai-decisions',
+    profiles: [
+      {
+        id: 'openai-decisions',
+        name: 'OpenAI Decisions',
+        kind: 'decision',
+        protocol: 'openai-decisions',
+        endpoint: 'https://api.openai.com/v1/decisions',
+        apiKey: 'fixture-key',
+        model: 'gpt-6-luna',
+      },
+    ],
+  }
+
   beforeEach(() => {
     silenceConsole()
     profileDir = makeProfileDir()
+    fs.writeFileSync(path.join(profileDir, 'decision-review.settings.json'), JSON.stringify(BASE_DECISIONS_SETTINGS))
     host = makeHost({ profileContext: { name: 'test', dir: profileDir } })
   })
   afterEach(async () => {
@@ -35,7 +51,10 @@ describe('decisions engine through the approval entry point', () => {
   })
 
   const writeSettings = (settings) =>
-    fs.writeFileSync(path.join(profileDir, 'decision-review.settings.json'), JSON.stringify(settings))
+    fs.writeFileSync(
+      path.join(profileDir, 'decision-review.settings.json'),
+      JSON.stringify({ ...BASE_DECISIONS_SETTINGS, ...settings }),
+    )
   const trail = () => createReviewTrail(profileDir)
   const lastRecord = () =>
     JSON.parse(fs.readFileSync(path.join(profileDir, 'decision-review.log.jsonl'), 'utf8').trim().split('\n').at(-1))
@@ -356,9 +375,14 @@ describe('decisions engine through the approval entry point', () => {
       const { send, body } = start()
       await send(session)
       const route = '/api/decision-review/save'
-      const response = await host.routes
-        .get(route)
-        .fetch(jsonRequest(`http://127.0.0.1:3080${route}`, { settings: { model: 'fixture-model-v2' } }))
+      const response = await host.routes.get(route).fetch(
+        jsonRequest(`http://127.0.0.1:3080${route}`, {
+          settings: {
+            activeProfileId: 'openai-decisions',
+            profiles: [{ ...BASE_DECISIONS_SETTINGS.profiles[0], model: 'fixture-model-v2' }],
+          },
+        }),
+      )
       expect(response.status).toBe(200)
       await send(session, appendTurn(session, 1))
 

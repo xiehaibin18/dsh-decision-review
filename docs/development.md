@@ -83,7 +83,7 @@ bun run pack
 bun run verify:package
 bun run verify:package --keep
 bun run verify:host --dsh /usr/local/bin/dsh dist
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.7.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.8.0.tgz
 ```
 
 `verify:package` 从当前 Git 源文件及尚未提交的新增源文件创建两个独立临时副本，不复制忽略的依赖、产物或配置文件；分别冻结安装、严格检查、构建并打包，比较 tarball SHA-256。它会把 `dist/` 复制到源码树之外，分别在空缓存目录中离线安装目录和 tarball，核对两者安装出的文件逐字节一致，并用隔离 Node 子进程分别验证导出、资源和关键生产行为。Bun 针对已安装产物重跑同一套回归。真实 React DOM 测试使用的 React/jsdom 仅为测试工具依赖，不进入生产消费目录。
@@ -105,12 +105,12 @@ DSH 会链接安装目录。可以把整个 `dist/` 复制到固定位置再安�
 
 ```sh
 bun run pack
-dsh plugin --profile YOUR_PROFILE add ./artifacts/local-decision-review-0.7.0.tgz --offline --ignore-scripts
+dsh plugin --profile YOUR_PROFILE add ./artifacts/local-decision-review-0.8.0.tgz --offline --ignore-scripts
 ```
 
 安装只需要完整的 `dist/` 或 tarball 与支持版本的 DSH。构建工具、源码和开发依赖不进入交付包。启用本插件时，官方 auto-review 插件应保持禁用；两者使用同一个 Auto 集成槽位。
 
-当前 `0.7.0` 保留既有的生命周期、授权、无损多行规则和 i18n 行为，并在 `0.5.0`–`0.7.0` 陆续增加了自定义免审工具白名单、评审耗时统计、统一审批卡片（`conversation.composer` 接管 + `plugins.detail.badge` 徽章 + 宿主共享高亮）、主会话缓存复用的「解释一下」、一键「加入白名单并允许」与 PTC 倒计时。DSH 同值权限选择不写事件，以及未修改宿主忽略 Auto presentation metadata 的限制仍然存在，详见 README。客户端界面使用共享 TSX 组件与 `@ui-sdk/react` 控件，Bun 热更新预览见[独立预览说明](preview.md)。
+当前 `0.8.0` 在保留既有的生命周期、授权、无损多行规则、免审白名单、耗时统计、统一审批卡片、「解释一下」、一键白名单与 PTC 倒计时的基础上，新增多评审 Profile 管理（内置不可删的「跟随主会话」+ 可扩展的 LLM / Decision Profile）、OpenAI Responses（如 `gpt-6-luna`）与 Google Decisions API（`gemini-decision-1`）协议接入、旧版扁平配置自动迁移、宿主 `ptc/pause-deadline` 超时暂停联动、OpenAI `prompt_cache_key` 64 字符上限哈希兜底、外部引擎有界 `HTTP 429` 退避重试与 Profile 级共享冷却门，以及 `reviewed === 0` 常驻显示底部状态栏（Profile 名称仅在点开卡片内展示）。DSH 同值权限选择不写事件，以及未修改宿主忽略 Auto presentation metadata 的限制仍然存在，详见 README。客户端界面使用共享 TSX 组件与 `@ui-sdk/react` 控件，Bun 热更新预览见[独立预览说明](preview.md)。
 
 类型迁移保留了合法输入的原有裁决与协议。解析边界有两处小调整：评审日志中的非对象 JSON 记录会被跳过；部分畸形 Decisions 字段返回明确的校验错误，仍然失败关闭。公开辅助函数原有的数字字符串置信度比较和空拒绝原因回退也保留了回归覆盖。
 

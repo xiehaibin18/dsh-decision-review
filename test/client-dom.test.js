@@ -29,6 +29,23 @@ describe('built client in a simulated DSH host', () => {
 
   test.serial('localizes a real settings validation error without submitting again', async () => {
     profileDir = makeProfileDir()
+    await writeFile(
+      join(profileDir, 'decision-review.settings.json'),
+      JSON.stringify({
+        activeProfileId: 'openai-decisions',
+        profiles: [
+          {
+            id: 'openai-decisions',
+            name: 'OpenAI Decisions',
+            kind: 'decision',
+            protocol: 'openai-decisions',
+            endpoint: 'https://api.example.test/v1/decisions',
+            model: 'gpt-6-luna',
+            apiKey: 'fixture-key',
+          },
+        ],
+      }),
+    )
     host = makeHost({ profileContext: { name: 'test', dir: profileDir } })
     apply(host.ctx)
     const paths = []
@@ -41,19 +58,21 @@ describe('built client in a simulated DSH host', () => {
     client.language = 'zh'
     await client.render(CONFIG_SLOT, { view: 'page' })
     const endpoint = [...client.container.querySelectorAll('label')].find((label) =>
-      label.textContent.startsWith('Decisions API 地址'),
+      label.textContent.startsWith('API 地址'),
     ).control
     await client.change(endpoint, 'invalid-endpoint')
     await act(async () => client.button('保存').click())
     const error = () => client.container.querySelector('[role="alert"]').textContent
-    expect(error()).toContain('Decisions API 地址必须是')
-    expect(error()).not.toContain('invalid-endpoint')
+    expect(error()).toContain('请输入完整的 HTTP 或 HTTPS URL')
+    expect(endpoint.getAttribute('aria-invalid')).toBe('true')
+    expect(client.container.textContent).toContain('OpenAI Decisions')
+    expect(client.container.textContent).not.toContain('invalid-endpoint')
 
     client.language = 'en'
     await client.render(CONFIG_SLOT, { view: 'page' })
-    expect(error()).toContain('The Decisions API URL must be')
+    expect(client.container.textContent).toContain('Enter an absolute HTTP or HTTPS URL')
     expect(endpoint.value).toBe('invalid-endpoint')
-    expect(paths).toEqual(['/api/decision-review/config', '/api/decision-review/save'])
+    expect(paths).toEqual(['/api/decision-review/config'])
   })
 
   test.serial('saves and reloads settings through the real host routes', async () => {
@@ -137,7 +156,7 @@ describe('built client in a simulated DSH host', () => {
     expect(container.textContent).toContain('Settings saved.')
     expect(button('Run smoke test (3 scenarios)').disabled).toBe(false)
     expect(requests[1].sent.settings.rules).toEqual(rules)
-    expect(requests[1].sent.settings).not.toHaveProperty('apiKey')
+    expect(requests[1].sent.settings.profiles[0]).not.toHaveProperty('apiKey')
 
     // Restart the server and remount the panel to read the on-disk settings.
     await client.unmount()
@@ -154,7 +173,7 @@ describe('built client in a simulated DSH host', () => {
     await click('移除已保存的密钥')
     expect(button('运行冒烟测试（3 个场景）').disabled).toBe(true)
     await click('保存')
-    expect(requests[3].sent.settings.clearApiKey).toBe(true)
+    expect(requests[3].sent.settings.profiles[0].clearApiKey).toBe(true)
     expect(password().placeholder).toBe('')
     expect(button('运行冒烟测试（3 个场景）').disabled).toBe(false)
     await click('运行冒烟测试（3 个场景）')
@@ -172,7 +191,12 @@ describe('built client in a simulated DSH host', () => {
     }
 
     expect(requests.map(({ path }) => path.split('/').at(-1))).toEqual(['config', 'save', 'config', 'save', 'test'])
-    expect(requests.slice(0, 4).map(({ received }) => received.settings.hasApiKey)).toEqual([true, true, true, false])
+    expect(requests.slice(0, 4).map(({ received }) => received.settings.profiles[0].hasApiKey)).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ])
     for (const { received } of requests) {
       expect(received.settings ?? {}).not.toHaveProperty('apiKey')
       expect(JSON.stringify(received)).not.toContain(storedKey)
@@ -250,8 +274,15 @@ describe('composer approval stats pill', () => {
 
   test.serial('polls the normalized session on schedule, skips hidden pages, and stops on unmount', async () => {
     await openClient()
+    const geminiProfile = {
+      id: 'google-decisions',
+      name: 'Gemini Decision',
+      kind: 'decision',
+      protocol: 'google-decisions',
+      model: 'gemini-decision-1',
+    }
     fetchStats
-      .mockResolvedValueOnce(statsResponse())
+      .mockResolvedValueOnce(statsResponse({ activeProfile: geminiProfile }))
       .mockResolvedValueOnce(
         statsResponse({
           reviewed: 6,
@@ -262,6 +293,7 @@ describe('composer approval stats pill', () => {
           passRate: 50,
           usage: null,
           latency: null,
+          activeProfile: geminiProfile,
         }),
       )
       .mockResolvedValueOnce(
@@ -285,6 +317,7 @@ describe('composer approval stats pill', () => {
             p95Ms: 1840,
             lastMs: 620,
           },
+          activeProfile: geminiProfile,
         }),
       )
 
@@ -292,7 +325,20 @@ describe('composer approval stats pill', () => {
     expect(fetchStats.mock.calls.map(([url]) => url)).toEqual([
       '/api/decision-review/stats?session=test%2Fwith%20space',
     ])
-    expect(client.container.textContent).toBe('')
+    expect(trigger().textContent).toBe('0 reviewed')
+    expect(trigger().hasAttribute('title')).toBe(false)
+    expect(card()).toBeNull()
+    await act(async () => trigger().click())
+    expect(card().querySelector('.decision-review-stats-active-profile-name')?.textContent).toBe('Gemini Decision')
+    expect(metrics()).toEqual({
+      'Auto-pass rate': 'Unavailable',
+      'Auto-passed': '0',
+      'Sent for approval': '0',
+      Blocked: '0',
+      'Review failures': '0',
+    })
+    await act(async () => trigger().click())
+    expect(card()).toBeNull()
 
     await advance(3999)
     expect(fetchStats).toHaveBeenCalledTimes(1)
@@ -303,6 +349,7 @@ describe('composer approval stats pill', () => {
     expect(card()).toBeNull()
     await act(async () => trigger().click())
     expect(trigger().getAttribute('aria-expanded')).toBe('true')
+    expect(card().querySelector('.decision-review-stats-active-profile-name')?.textContent).toBe('Gemini Decision')
     expect(card().querySelector('.decision-review-stats-section')).toBeNull()
     expect(metrics()).toEqual({
       'Auto-pass rate': '50%',
@@ -844,22 +891,41 @@ describe('composer approval stats pill', () => {
     fetchStats.mockResolvedValue(
       Response.json({
         settings: {
-          engine: 'decisions',
-          endpoint: 'https://api.example.test/v1/decisions',
-          model: 'model-a',
+          activeProfileId: 'google-decisions',
+          profiles: [
+            {
+              id: 'google-decisions',
+              name: 'Gemini Decision 1',
+              kind: 'decision',
+              protocol: 'google-decisions',
+              endpoint: 'https://generativelanguage.googleapis.com/v1beta/decisions',
+              model: 'gemini-decision-1',
+              tConf: 0.28,
+              tHighPred: 0.85,
+              tMedPred: 0.6,
+              tStrongPred: 0.95,
+              tAuth: 0.55,
+              hasApiKey: true,
+            },
+          ],
           timeoutMs: 60000,
           denialRoute: 'ask',
-          tConf: 0.28,
-          tHighPred: 0.85,
-          tMedPred: 0.6,
-          tStrongPred: 0.95,
-          tAuth: 0.55,
           rules: [],
           exemptTools: [],
-          hasApiKey: true,
         },
         problems: [],
-        runtime: { engine: 'decisions', accepting: true, active: 0, paused: false },
+        runtime: {
+          engine: 'decision',
+          activeProfile: {
+            id: 'google-decisions',
+            name: 'Gemini Decision 1',
+            kind: 'decision',
+            protocol: 'google-decisions',
+          },
+          accepting: true,
+          active: 0,
+          paused: false,
+        },
       }),
     )
 
@@ -894,10 +960,12 @@ describe('composer approval stats pill', () => {
     const badge = client.container.querySelector('.decision-review-detail-badge')
     expect(badge).not.toBeNull()
     expect(badge.getAttribute('data-tone')).toBe('ok')
-    expect(badge.textContent).toBe('Accepting reviews')
+    expect(badge.textContent).toBe('Reviewing · Gemini Decision 1')
 
     client.language = 'zh'
     await client.render(BADGE_SLOT, { subject: ownRow })
-    expect(client.container.querySelector('.decision-review-detail-badge')?.textContent).toBe('正在受理评审')
+    expect(client.container.querySelector('.decision-review-detail-badge')?.textContent).toBe(
+      '正在评审 · Gemini Decision 1',
+    )
   })
 })

@@ -111,7 +111,7 @@ bun run test:preview
 # 先启动 dev；需要本机 Chrome/Chromium 和固定 Bun 的 WebView。
 bun run verify:preview -- http://127.0.0.1:4317 --hmr
 bun run verify:package
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.7.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.8.0.tgz
 ```
 
 浏览器验证使用独立、临时的 Chrome 进程，保存截图与 JSON 证据到 `artifacts/browser/`。`--hmr` 会临时修改并还原本工作树的共享 TSX、CSS 和 HTML；验证时仍应避免同时编辑这三个文件。每次写入和还原前，脚本会核对当前内容是否仍为自己预期的版本；发现变化时保留当前文件、报告具体路径并以失败退出，不把旧快照覆盖回去。正常还原与异常清理使用同一路径，一份文件冲突或恢复失败不会阻止其余文件清理；验证错误和清理冲突共同写入失败诊断。保留下来的文件可能同时包含编辑器修改与临时 HMR 标记，应手动检查后再验证。内容检查不使用跨进程锁。浏览器在导航、验证或证据保存失败时也会关闭；由开发者另行启动的预览服务仍由开发者管理。省略该参数可仅检查交互。

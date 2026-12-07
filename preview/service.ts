@@ -12,7 +12,10 @@ import {
   mergeSettingsUpdate,
   normalizeSettings,
   publicSettings,
+  resolveActiveProfile,
+  resolveProfileById,
   SettingsValidationError,
+  summarizeProfile,
   type StoredSettings,
 } from '../src/server/settings.js'
 import { fixtureExplain, fixturePendingReview, fixtureSettings, fixtureStats, fixtureTest } from './fixtures.js'
@@ -118,12 +121,20 @@ export function createPreviewService() {
     if (failing) throw new PreviewError(503, `Synthetic ${operation} failure`)
 
     switch (operation) {
-      case 'config':
+      case 'config': {
+        const active = resolveActiveProfile(stored.settings)
         return json({
           settings: publicSettings(stored.settings),
           problems: stored.problems.map(({ issue }) => issue),
-          runtime: { engine: stored.settings.engine, accepting: true, active: 0, paused: stored.problems.length > 0 },
+          runtime: {
+            engine: active.kind,
+            activeProfile: summarizeProfile(active),
+            accepting: true,
+            active: 0,
+            paused: stored.problems.length > 0,
+          },
         } satisfies ConfigResponse)
+      }
       case 'save': {
         if (!isRecord(body?.settings)) throw new PreviewError(400, 'missing settings')
         let settings
@@ -152,17 +163,29 @@ export function createPreviewService() {
           )
         }
         if (stored.problems.length > 0)
-          throw new PreviewError(409, 'Fix the stored settings before testing the Decisions API', {
+          throw new PreviewError(409, 'Fix the stored settings before running the smoke test', {
             code: 'stored_invalid',
           })
+        const requestedProfileId =
+          typeof body?.profileId === 'string' && body.profileId.trim() !== ''
+            ? body.profileId.trim()
+            : stored.settings.activeProfileId
+        const target = resolveProfileById(stored.settings, requestedProfileId)
+        if (target === null) throw new PreviewError(404, `Unknown profile: ${requestedProfileId}`)
+        if (target.kind === 'session') {
+          throw new PreviewError(400, 'Smoke test is not available for the Follow session profile')
+        }
         return json({
           ok: true,
-          results: names.map((name) => fixtureTest(stored.settings, name, session.scene === 'test-mixed')),
+          profile: summarizeProfile(target),
+          results: names.map((name) => fixtureTest(target, stored.settings, name, session.scene === 'test-mixed')),
         } satisfies TestResponse)
       }
-      case 'stats':
+      case 'stats': {
         if (!url.searchParams.get('session')) throw new PreviewError(400, 'missing session')
-        return json(fixtureStats(session.scene))
+        const active = resolveActiveProfile(stored.settings)
+        return json(fixtureStats(session.scene, summarizeProfile(active)))
+      }
       case 'pending': {
         const sessionId = url.searchParams.get('session')
         if (!sessionId) throw new PreviewError(400, 'missing session')

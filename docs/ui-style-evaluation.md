@@ -2,7 +2,7 @@
 
 ## 当前接入决策
 
-从 `0.3.0` 起，客户端已全面由 Base UI 迁移至 shadcn / Vercel Labs 的 **`ui-sdk.dev`**（`@ui-sdk/core` + `@ui-sdk/react`，固定 `0.1.0-beta.23`），覆盖配置面板、规则编辑器、统一审批卡片（`0.6.0` 起接管 `conversation.composer`，`0.7.0` 起包含「解释一下」、一键白名单与 PTC 倒计时）、详情运行态徽章（`plugins.detail.badge`）与会话统计卡片。
+从 `0.3.0` 起，客户端已全面由 Base UI 迁移至 shadcn / Vercel Labs 的 **`ui-sdk.dev`**（`@ui-sdk/core` + `@ui-sdk/react`，固定 `0.1.0-beta.23`），覆盖配置面板与多 Profile 编辑器（`0.8.0` 起）、规则编辑器、统一审批卡片（`0.6.0` 起接管 `conversation.composer`，`0.7.0` 起包含「解释一下」、一键白名单与 PTC 倒计时）、详情运行态徽章（`plugins.detail.badge`）与会话统计卡片（`0.8.0` 起 `reviewed === 0` 常驻并在弹层内展示当前 Profile）。
 
 - **控件原语**：`Button`、`Input`、`PasswordInput`（新增 API 密钥显示/隐藏切换）、`Textarea`、`Field` / `FieldLabel` / `FieldDescription`、`RadioGroup`、`Select`、`Slider`、`Popover` 与 `Collapsible`（用于审批卡片折叠）全部基于 `@ui-sdk/react/*`，零额外传递依赖，并移除 React 18 遗留的 `React.forwardRef`。
 - **共享模块与样式隔离**：宿主继续通过 `window.__ModuleLoader__.load` 提供共享 React 19（`react`、`react/jsx-runtime`、`react-dom`），并在 `0.6.0` 起通过 `dsh.client.external` 复用宿主的 `@deepseek-ai/dsh-client-ui-primitives/client`（Shiki 代码高亮），不打入第二份 React 或 Shiki；Tailwind 维持 `dr:` 前缀作用域输出与 DSH 明/暗色主题变量，所有选择器严格通过 `check-stylesheet.mjs` 门禁。

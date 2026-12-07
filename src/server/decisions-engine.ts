@@ -1,20 +1,21 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { Effect } from 'effect'
-import type { OperatorRule, PredicateName, Risk } from '../shared/contracts.js'
+import type { DecisionProfile, OperatorRule, PredicateName, Risk } from '../shared/contracts.js'
 import { DecisionBreakpoints } from './decision-breakpoints.js'
-import { fromAbortablePromise, isTimeoutReason } from './effect-util.js'
+import { fromAbortablePromise } from './effect-util.js'
 import {
-  DecisionsHttpError,
   DecisionsProtocolError,
-  DecisionsTransportError,
-  ReviewTimeoutError,
   WorkingDirectoryError,
+  type DecisionsHttpError,
+  type DecisionsTransportError,
+  type ReviewTimeoutError,
 } from './errors.js'
 import { isRecord, json } from './json.js'
+import { fetchWithRateLimitRetryEffect, type RateLimitGate } from './rate-limit.js'
 import { EFFECTIVE_AUTHORIZATION } from './review-policy.js'
 import type { Settings } from './settings.js'
 import { snapshotAutoReview, type HistoricalEntry, type ShownSchemas } from './snapshot.js'
@@ -28,7 +29,7 @@ type DecisionQuestion = {
 )
 
 // The API may include unasked answers. Preserve them in the review trail.
-interface DecisionsAnswer extends Record<string, unknown> {
+export interface DecisionsAnswer extends Record<string, unknown> {
   name: string
   type: string
 }
@@ -44,7 +45,7 @@ interface DecisionMessage {
   content: DecisionInputPart[]
 }
 
-const DECISIONS_QUESTIONS: readonly DecisionQuestion[] = [
+export const DECISIONS_QUESTIONS: readonly DecisionQuestion[] = [
   {
     type: 'choice',
     name: 'risk_class',
@@ -259,37 +260,25 @@ export interface DecisionsRequestResult {
   readonly httpStatus: number
 }
 
-/** Send one Decisions request as a typed, interruptible Effect with bounded timeout. */
+/** Send one Decisions request as a typed, interruptible Effect with bounded timeout
+ * and HTTP 429 backoff + per-profile cooldown gating. */
 export const requestDecisionsEffect = Effect.fnUntraced(function* (
+  profile: DecisionProfile,
   settings: Settings,
   body: ReturnType<typeof decisionsBody>,
   signal?: AbortSignal,
+  rateLimit?: RateLimitGate,
 ): Effect.fn.Return<DecisionsRequestResult, DecisionsRequestError> {
-  const response = yield* fromAbortablePromise(
-    (effectiveSignal) =>
-      fetch(settings.endpoint, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${settings.apiKey}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-        signal: effectiveSignal,
-      }),
-    (cause, effectiveSignal) =>
-      isTimeoutReason(cause, effectiveSignal)
-        ? new ReviewTimeoutError({ timeoutMs: settings.timeoutMs, cause })
-        : new DecisionsTransportError({ cause, aborted: signal?.aborted === true }),
-    { signal, timeoutMs: settings.timeoutMs },
-  )
+  const response = yield* fetchWithRateLimitRetryEffect({
+    profileId: profile.id,
+    url: profile.endpoint,
+    headers: { Authorization: `Bearer ${profile.apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    timeoutMs: settings.timeoutMs,
+    signal,
+    rateLimit,
+  })
   const httpStatus = response.status
-  if (!response.ok) {
-    const text = yield* Effect.tryPromise({
-      try: () => response.text(),
-      catch: (cause) =>
-        isTimeoutReason(cause)
-          ? new ReviewTimeoutError({ timeoutMs: settings.timeoutMs, cause })
-          : new DecisionsTransportError({ cause, aborted: signal?.aborted === true }),
-    })
-    return yield* new DecisionsHttpError({ status: httpStatus, body: text.slice(0, 300) })
-  }
   const payload: unknown = yield* Effect.tryPromise({
     try: () => response.json(),
     catch: (cause) =>
@@ -309,13 +298,29 @@ export const requestDecisionsEffect = Effect.fnUntraced(function* (
   return { usage: isRecord(payload) ? payload.usage : undefined, answers, httpStatus }
 })
 
-export function decisionsBody(settings: Settings, input: DecisionMessage[], cacheKey: string) {
+const OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH = 64
+
+/**
+ * Bound an OpenAI `prompt_cache_key` to the API's 64-character limit while
+ * keeping short keys readable and hashing oversized keys deterministically.
+ */
+export function boundPromptCacheKey(raw: string): string {
+  if (raw.length <= OPENAI_PROMPT_CACHE_KEY_MAX_LENGTH) return raw
+  return `dr:${createHash('sha256').update(raw).digest('hex').slice(0, 48)}`
+}
+
+export function decisionsBody(
+  profile: DecisionProfile,
+  settings: Settings,
+  input: DecisionMessage[],
+  cacheKey: string,
+) {
   return {
-    model: settings.model,
+    model: profile.model,
     input,
     questions: DECISIONS_QUESTIONS.concat(rulesQuestion(settings.rules)),
     prompt_cache_options: { mode: 'explicit' },
-    prompt_cache_key: cacheKey,
+    prompt_cache_key: boundPromptCacheKey(cacheKey),
   }
 }
 
@@ -354,8 +359,10 @@ export const decisionsClassifyRiskEffect = Effect.fnUntraced(function* (
   exec: ToolExecution,
   signal: AbortSignal,
   shown: ShownSchemas,
+  profile: DecisionProfile,
   settings: Settings,
   diagnostics: ReturnType<typeof createDecisionDiagnostics>,
+  rateLimit?: RateLimitGate,
 ): Effect.fn.Return<
   {
     decision: ReturnType<typeof composeDecision>
@@ -383,9 +390,10 @@ export const decisionsClassifyRiskEffect = Effect.fnUntraced(function* (
   shown.set(snapshot.pending.key, snapshot.pending.schema)
   const pendingEntry = snapshot.history[snapshot.history.length - 1]
   const body = decisionsBody(
+    profile,
     settings,
     decisionsMessages(snapshot.history.slice(0, -1), pendingEntry, cwd),
-    `decision-review:${agent.session.id}`,
+    `decision-review:${profile.id}:${agent.session.id}`,
   )
   const trace = scope.boundaries.prepare(body.input[0].content)
   function emit(
@@ -424,7 +432,7 @@ export const decisionsClassifyRiskEffect = Effect.fnUntraced(function* (
       /* Diagnostic output cannot affect review routing. */
     }
   }
-  const { usage, answers } = yield* requestDecisionsEffect(settings, body, signal).pipe(
+  const { usage, answers } = yield* requestDecisionsEffect(profile, settings, body, signal, rateLimit).pipe(
     Effect.tap((result) =>
       Effect.sync(() => {
         const details = isRecord(result.usage) ? result.usage.input_tokens_details : undefined
@@ -459,6 +467,6 @@ export const decisionsClassifyRiskEffect = Effect.fnUntraced(function* (
       `[decision-review] usage: in=${tokens.input_tokens} cached=${details.cached_tokens ?? 0} write=${details.cache_write_tokens ?? 0} out=${tokens.output_tokens}`,
     )
   }
-  const decision = composeDecision(toComposeInput(answers), settings)
+  const decision = composeDecision(toComposeInput(answers), { ...profile, rules: settings.rules })
   return { decision, telemetry: { ms: Date.now() - started, answers, usage: usage ?? null } }
 })

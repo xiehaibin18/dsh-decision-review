@@ -12,13 +12,14 @@ export class ReviewTimeoutError extends Data.TaggedError('ReviewTimeoutError')<{
   }
 }
 
-/** Raised when the Decisions API returns a non-2xx HTTP status. */
+/** Raised when an external reviewer API returns a non-2xx HTTP status. */
 export class DecisionsHttpError extends Data.TaggedError('DecisionsHttpError')<{
   readonly status: number
   readonly body: string
+  readonly provider?: string
 }> {
   override get message(): string {
-    return `decisions HTTP ${this.status}: ${this.body}`
+    return `${this.provider ?? 'decisions'} HTTP ${this.status}: ${this.body}`
   }
 }
 

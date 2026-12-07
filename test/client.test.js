@@ -2,20 +2,28 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { act } from 'react'
 import { CONFIG_SLOT, createClient } from './client-harness.js'
 
-const SERVER_SETTINGS = {
-  engine: 'decisions',
+const BASE_PROFILE = {
+  id: 'openai-decisions',
+  name: 'OpenAI Decisions',
+  kind: 'decision',
+  protocol: 'openai-decisions',
   endpoint: 'https://api.example.test/v1/decisions',
   model: 'model-a',
-  timeoutMs: 60000,
-  denialRoute: 'ask',
   tConf: 0.28,
   tHighPred: 0.85,
   tMedPred: 0.6,
   tStrongPred: 0.95,
   tAuth: 0.55,
+  hasApiKey: true,
+}
+
+const SERVER_SETTINGS = {
+  activeProfileId: 'openai-decisions',
+  profiles: [{ ...BASE_PROFILE }],
+  timeoutMs: 60000,
+  denialRoute: 'ask',
   rules: [],
   exemptTools: [],
-  hasApiKey: true,
 }
 
 describe('configuration panel', () => {
@@ -119,7 +127,7 @@ describe('configuration panel', () => {
     saveGate = undefined
     testGate = undefined
     saveError = undefined
-    serverSettings = { ...SERVER_SETTINGS }
+    serverSettings = structuredClone(SERVER_SETTINGS)
     serverProblems = []
     serverResults = []
 
@@ -129,11 +137,15 @@ describe('configuration panel', () => {
         requests.push({ url, method: init?.method ?? 'GET', headers: init?.headers, signal: init?.signal, body })
         switch (url) {
           case '/api/decision-review/config': {
+            const active = serverSettings.profiles.find((p) => p.id === serverSettings.activeProfileId)
             const response = Response.json({
               settings: serverSettings,
               problems: serverProblems,
               runtime: {
-                engine: serverSettings.engine,
+                engine: active?.kind ?? 'session',
+                activeProfile: active
+                  ? { id: active.id, name: active.name, kind: active.kind, protocol: active.protocol }
+                  : { id: 'session', name: null, kind: 'session', protocol: null },
                 accepting: true,
                 active: 0,
                 paused: serverProblems.length > 0,
@@ -145,12 +157,22 @@ describe('configuration panel', () => {
           case '/api/decision-review/save': {
             if (saveError) return Response.json({ error: saveError }, { status: 400 })
             if (saveGate) await saveGate
-            const { apiKey, clearApiKey, ...fields } = body.settings
+            const existingById = new Map(serverSettings.profiles.map((p) => [p.id, p]))
+            const nextProfiles = Array.isArray(body.settings.profiles)
+              ? body.settings.profiles.map(({ apiKey, clearApiKey, ...rest }) => {
+                  const prev = existingById.get(rest.id)
+                  return {
+                    ...prev,
+                    ...rest,
+                    hasApiKey: clearApiKey ? false : apiKey ? true : (prev?.hasApiKey ?? false),
+                  }
+                })
+              : serverSettings.profiles
             serverSettings = {
               ...serverSettings,
-              ...fields,
-              timeoutMs: Number(fields.timeoutMs),
-              hasApiKey: clearApiKey ? false : apiKey ? true : serverSettings.hasApiKey,
+              ...body.settings,
+              profiles: nextProfiles,
+              timeoutMs: Number(body.settings.timeoutMs ?? serverSettings.timeoutMs),
             }
             return Response.json({ ok: true, settings: serverSettings, problems: [] })
           }
@@ -191,7 +213,7 @@ describe('configuration panel', () => {
       await open([{ code: 'threshold', params: { field: 'tConf' } }])
       shown('runtime.status', { state: copy('runtime.paused') })
       hidden('runtime.status', { state: copy('runtime.accepting') })
-      await change('model.label', 'model-b')
+      await change('profile.model.label', 'model-b')
       await click('save')
       hidden('problems.title')
       hidden('runtime.status', { state: copy('runtime.paused') })
@@ -203,28 +225,27 @@ describe('configuration panel', () => {
       hidden('problems.title')
     })
 
-    test.serial('repairs an invalid stored Decisions endpoint without switching the Session engine', async () => {
-      serverSettings = { ...serverSettings, engine: 'session', endpoint: '' }
+    test.serial('repairs an invalid stored profile endpoint without switching off Follow session', async () => {
+      serverSettings = {
+        ...structuredClone(SERVER_SETTINGS),
+        activeProfileId: 'session',
+        profiles: [{ ...BASE_PROFILE, endpoint: '' }],
+      }
       await open([{ code: 'endpoint' }])
-      expect(checkedRadio('engine.label')).toBe(copy('engine.session'))
-      shown('engine.repair')
-      expect(field('endpoint.label').value).toBe('')
-      expect(field('model.label').value).toBe('model-a')
-      hidden('apikey.label')
+      shown('profile.repair')
+      expect(field('profile.endpoint.label').value).toBe('')
+      expect(field('profile.model.label').value).toBe('model-a')
 
-      await change('endpoint.label', 'h')
-      expect(field('endpoint.label').value).toBe('h')
-      await change('endpoint.label', 'https://api.example.test/v1/decisions')
+      await change('profile.endpoint.label', 'h')
+      expect(field('profile.endpoint.label').value).toBe('h')
+      await change('profile.endpoint.label', 'https://api.example.test/v1/decisions')
       await click('save')
 
       const [request] = saveRequests()
-      expect(request.body.settings.endpoint).toBe('https://api.example.test/v1/decisions')
-      expect(request.body.settings.engine).toBe('session')
-      expect(checkedRadio('engine.label')).toBe(copy('engine.session'))
+      expect(request.body.settings.profiles[0].endpoint).toBe('https://api.example.test/v1/decisions')
+      expect(request.body.settings.activeProfileId).toBe('session')
       shown('runtime.status', { state: copy('runtime.accepting') })
-      hidden('engine.repair')
-      hidden('endpoint.label')
-      hidden('model.label')
+      hidden('profile.repair')
     })
   })
 
@@ -252,10 +273,13 @@ describe('configuration panel', () => {
       expect(requests[0].signal.aborted).toBe(true)
 
       loadGate = undefined
-      serverSettings = { ...SERVER_SETTINGS, model: 'model-current' }
+      serverSettings = {
+        ...structuredClone(SERVER_SETTINGS),
+        profiles: [{ ...BASE_PROFILE, model: 'model-current' }],
+      }
       await render()
       await act(async () => resolve())
-      expect(field('model.label').value).toBe('model-current')
+      expect(field('profile.model.label').value).toBe('model-current')
     } finally {
       await act(async () => resolve())
     }
@@ -263,19 +287,19 @@ describe('configuration panel', () => {
 
   test.serial('saves with a JSON POST that omits the key unless one was typed', async () => {
     await render()
-    await change('model.label', 'model-b')
+    await change('profile.model.label', 'model-b')
     await click('save')
     const [request] = saveRequests()
     expect(request.method).toBe('POST')
     expect(request.headers['content-type']).toBe('application/json')
-    expect(request.body.settings.model).toBe('model-b')
-    expect(request.body.settings).not.toHaveProperty('apiKey')
-    expect(request.body.settings).not.toHaveProperty('hasApiKey')
-    expect(request.body.settings).not.toHaveProperty('clearApiKey')
+    expect(request.body.settings.profiles[0].model).toBe('model-b')
+    expect(request.body.settings.profiles[0]).not.toHaveProperty('apiKey')
+    expect(request.body.settings.profiles[0]).not.toHaveProperty('hasApiKey')
+    expect(request.body.settings.profiles[0]).not.toHaveProperty('clearApiKey')
 
     await change('apikey.label', 'sk-typed')
     await click('save')
-    expect(saveRequests()[1].body.settings.apiKey).toBe('sk-typed')
+    expect(saveRequests()[1].body.settings.profiles[0].apiKey).toBe('sk-typed')
     expect(field('apikey.label').value).toBe('')
   })
 
@@ -291,31 +315,61 @@ describe('configuration panel', () => {
     expect(field('apikey.label').disabled).toBe(false)
     expect(saveRequests()).toHaveLength(0)
     await click('save')
-    expect(saveRequests()[0].body.settings).not.toHaveProperty('clearApiKey')
+    expect(saveRequests()[0].body.settings.profiles[0]).not.toHaveProperty('clearApiKey')
     await click('apikey.clear')
     await click('save')
-    expect(saveRequests()[1].body.settings.clearApiKey).toBe(true)
+    expect(saveRequests()[1].body.settings.profiles[0].clearApiKey).toBe(true)
     expect(button('apikey.clear')).toBeUndefined()
   })
 
-  test.serial('binary radio groups persist one required choice even if clicked again', async () => {
-    await render()
-    for (const key of ['engine.label', 'denialroute.label']) {
-      const group = radioGroup(key)
-      expect(group.getAttribute('aria-required')).toBe('true')
-      expect(group.querySelectorAll('[role="radio"]')).toHaveLength(2)
-      expect(client.window.document.getElementById(group.getAttribute('aria-describedby'))?.textContent).toBeTruthy()
-    }
-    expect(checkedRadio('engine.label')).toBe(copy('engine.decisions'))
-    expect(checkedRadio('denialroute.label')).toBe(copy('denialroute.ask'))
-    await act(async () => radio('engine.label', 'engine.session').click())
-    await act(async () => radio('denialroute.label', 'denialroute.final').click())
-    await act(async () => radio('denialroute.label', 'denialroute.final').click())
-    expect(checkedRadio('engine.label')).toBe(copy('engine.session'))
-    expect(checkedRadio('denialroute.label')).toBe(copy('denialroute.final'))
-    await click('save')
-    expect(saveRequests()[0].body.settings).toMatchObject({ engine: 'session', denialRoute: 'final' })
-  })
+  test.serial(
+    'supports multi-profile creation, switching, non-deletable Follow session, and binary radio groups',
+    async () => {
+      await render()
+      for (const key of ['profile.protocol.label', 'denialroute.label']) {
+        const group = radioGroup(key)
+        expect(group.getAttribute('aria-required')).toBe('true')
+        expect(group.querySelectorAll('[role="radio"]')).toHaveLength(2)
+        expect(client.window.document.getElementById(group.getAttribute('aria-describedby'))?.textContent).toBeTruthy()
+      }
+      expect(checkedRadio('profile.protocol.label')).toBe(copy('profile.protocol.openai-decisions'))
+      expect(checkedRadio('denialroute.label')).toBe(copy('denialroute.ask'))
+
+      // Built-in Follow session cannot be deleted.
+      const sessionRow = client.container.querySelectorAll('.decision-review-profile-row')[0]
+      expect(sessionRow.textContent).toContain(copy('profile.session.name'))
+      expect(sessionRow.querySelector('.decision-review-rule-remove')).toBeNull()
+
+      // Add a Google Decisions profile and an OpenAI Responses LLM profile.
+      await click('profiles.add')
+      const googlePreset = [...client.container.querySelectorAll('.decision-review-profile-preset')].find((b) =>
+        b.textContent.includes('Google Decisions API'),
+      )
+      await act(async () => googlePreset.click())
+      expect(field('profile.model.label').value).toBe('gemini-decision-1')
+
+      await click('profiles.add')
+      const responsesPreset = [...client.container.querySelectorAll('.decision-review-profile-preset')].find((b) =>
+        b.textContent.includes('OpenAI Responses'),
+      )
+      await act(async () => responsesPreset.click())
+      expect(field('profile.model.label').value).toBe('gpt-6-luna')
+
+      // Activate Follow session and switch denialRoute to final.
+      const sessionRadio = sessionRow.querySelector('[role="radio"]')
+      await act(async () => sessionRadio.click())
+      await act(async () => radio('denialroute.label', 'denialroute.final').click())
+      await act(async () => radio('denialroute.label', 'denialroute.final').click())
+      expect(checkedRadio('denialroute.label')).toBe(copy('denialroute.final'))
+      await click('save')
+      expect(saveRequests()[0].body.settings).toMatchObject({ activeProfileId: 'session', denialRoute: 'final' })
+      expect(saveRequests()[0].body.settings.profiles.map((p) => p.protocol)).toEqual([
+        'openai-decisions',
+        'google-decisions',
+        'openai-responses',
+      ])
+    },
+  )
 
   describe('operator rules', () => {
     const condition = (value, index) => change('rules.condition.label', value, index)
@@ -405,7 +459,10 @@ describe('configuration panel', () => {
       await condition('Deny production deploys')
       await choose('rules.verdict.label', 'rules.verdict.deny')
       expect(text()).toMatch(/“Deny” always blocks a matched call/)
-      await act(async () => radio('engine.label', 'engine.session').click())
+      const sessionRadio = client.container
+        .querySelectorAll('.decision-review-profile-row')[0]
+        .querySelector('[role="radio"]')
+      await act(async () => sessionRadio.click())
       expect(text()).toMatch(/the approval setting above still applies/)
       expect(text()).not.toMatch(/always blocks a matched call/)
       expect(button('test.run').disabled).toBe(true)
@@ -482,7 +539,10 @@ describe('configuration panel', () => {
 
   test.serial('five thresholds load and save exact numeric values without editing the sliders', async () => {
     const values = { tConf: 0.2825, tHighPred: 0, tMedPred: 1, tStrongPred: 0.95, tAuth: 0.550001 }
-    serverSettings = { ...serverSettings, ...values }
+    serverSettings = {
+      ...structuredClone(SERVER_SETTINGS),
+      profiles: [{ ...BASE_PROFILE, ...values }],
+    }
     await render()
     expect(client.container.querySelectorAll('input[type="range"]')).toHaveLength(5)
     for (const [name, value] of Object.entries(values)) {
@@ -491,14 +551,13 @@ describe('configuration panel', () => {
       expect(slider.max).toBe('1')
       expect(slider.step).toBe('0.01')
       expect(slider.getAttribute('aria-valuetext')).toBe(String(value))
-      expect(slider.getAttribute('aria-valuetext')).toBe(String(value))
     }
     expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.2825'])
     expect(thresholdFlags('tHighPred')).toEqual(['Default 0.85', 'Saved 0'])
     expect(thresholdFlags('tMedPred')).toEqual(['Default 0.6', 'Saved 1'])
     expect(thresholdFlags('tStrongPred')).toEqual(['Default / Saved 0.95'])
     await click('save')
-    expect(saveRequests()[0].body.settings).toMatchObject(values)
+    expect(saveRequests()[0].body.settings.profiles[0]).toMatchObject(values)
     await client.unmount()
     await render()
     expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.2825')
@@ -506,7 +565,7 @@ describe('configuration panel', () => {
   })
 
   test.serial('restores an off-grid threshold with the exact editor after moving its slider', async () => {
-    serverSettings.tConf = 0.286
+    serverSettings.profiles[0].tConf = 0.286
     await render()
     await pressThreshold('tConf', 'ArrowRight')
     await pressThreshold('tConf', 'ArrowLeft')
@@ -516,7 +575,7 @@ describe('configuration panel', () => {
     await client.change(input, '0.286')
     expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.286')
     await click('save')
-    expect(saveRequests()[0].body.settings.tConf).toBe(0.286)
+    expect(saveRequests()[0].body.settings.profiles[0].tConf).toBe(0.286)
     expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.286'])
   })
 
@@ -574,7 +633,7 @@ describe('configuration panel', () => {
     saveError = 'Synthetic save rejection'
     await click('save')
     shown('save.error')
-    expect(saveRequests()[0].body.settings.tConf).toBe(0.29)
+    expect(saveRequests()[0].body.settings.profiles[0].tConf).toBe(0.29)
     expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.29')
     expect(thresholdFlags('tConf')).toEqual(['Default / Saved 0.28'])
     saveError = undefined
@@ -583,7 +642,7 @@ describe('configuration panel', () => {
     saveGate = promise
     try {
       await click('save')
-      expect(saveRequests()[1].body.settings.tConf).toBe(0.29)
+      expect(saveRequests()[1].body.settings.profiles[0].tConf).toBe(0.29)
       expect(button('saving').disabled).toBe(true)
       await pressThreshold('tConf', 'ArrowRight')
       expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.3')
@@ -594,7 +653,7 @@ describe('configuration panel', () => {
     expect(threshold('tConf').getAttribute('aria-valuetext')).toBe('0.3')
     expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.29'])
     await click('save')
-    expect(saveRequests()[2].body.settings.tConf).toBe(0.3)
+    expect(saveRequests()[2].body.settings.profiles[0].tConf).toBe(0.3)
     expect(thresholdFlags('tConf')).toEqual(['Default 0.28', 'Saved 0.3'])
   })
 
@@ -602,24 +661,24 @@ describe('configuration panel', () => {
     const { promise, resolve } = Promise.withResolvers()
     saveGate = promise
     await render()
-    await change('model.label', 'model-saved')
+    await change('profile.model.label', 'model-saved')
     await change('timeout.label', '5.001')
     await click('rules.add')
     await change('rules.condition.label', 'Condition to save')
     try {
       await click('save')
       expect(button('saving').disabled).toBe(true)
-      await change('model.label', 'typed-while-saving')
+      await change('profile.model.label', 'typed-while-saving')
       await change('timeout.label', '5.2')
       await change('rules.condition.label', 'Condition to save\nWith a newer edit')
     } finally {
       await act(async () => resolve())
     }
-    expect(field('model.label').value).toBe('typed-while-saving')
+    expect(field('profile.model.label').value).toBe('typed-while-saving')
     expect(field('timeout.label').value).toBe('5.2')
     expect(serverSettings.timeoutMs).toBe(5001)
     expect(field('rules.condition.label').value).toBe('Condition to save\nWith a newer edit')
-    expect(serverSettings.model).toBe('model-saved')
+    expect(serverSettings.profiles[0].model).toBe('model-saved')
     expect(serverSettings.rules).toEqual([{ condition: 'Condition to save', verdict: 'ask' }])
     expect(button('test.run').disabled).toBe(true)
   })
@@ -629,7 +688,7 @@ describe('configuration panel', () => {
     saveGate = promise
     try {
       await render()
-      await change('model.label', 'model-saved')
+      await change('profile.model.label', 'model-saved')
       await click('save')
       const [request] = saveRequests()
       expect(request.signal.aborted).toBe(false)
@@ -704,7 +763,7 @@ describe('configuration panel', () => {
   test.serial('runs the smoke test only against saved settings', async () => {
     await render()
     expect(button('test.run').disabled).toBe(false)
-    await change('model.label', 'unsaved-model')
+    await change('profile.model.label', 'unsaved-model')
     expect(button('test.run').disabled).toBe(true)
     shown('test.unsaved')
     await click('test.run')
@@ -714,7 +773,7 @@ describe('configuration panel', () => {
     await click('test.run')
     const testRequest = requests.find(({ url }) => url.endsWith('/test'))
     expect(testRequest.method).toBe('POST')
-    expect(testRequest.body).toEqual({})
+    expect(testRequest.body).toEqual({ profileId: 'openai-decisions' })
   })
 
   test.serial('an edit aborts the smoke test and its late reply cannot replace a newer run', async () => {
@@ -726,11 +785,11 @@ describe('configuration panel', () => {
       await click('test.run')
       const pending = requests.at(-1)
       expect(pending.signal.aborted).toBe(false)
-      await change('model.label', 'model-edited')
+      await change('profile.model.label', 'model-edited')
       expect(pending.signal.aborted).toBe(true)
       expect(button('test.run').disabled).toBe(true)
 
-      await change('model.label', SERVER_SETTINGS.model)
+      await change('profile.model.label', BASE_PROFILE.model)
       testGate = undefined
       serverResults = [{ scenario: 'allow', ok: false, error: 'Current smoke result' }]
       await click('test.run')
@@ -739,7 +798,7 @@ describe('configuration panel', () => {
       expect(text()).toContain('Current smoke result')
       expect(text()).not.toContain('Obsolete smoke result')
 
-      await change('model.label', 'model-edited')
+      await change('profile.model.label', 'model-edited')
       expect(text()).not.toContain('Current smoke result')
     } finally {
       await act(async () => resolve())
@@ -771,7 +830,7 @@ describe('configuration panel', () => {
   test.serial('shows the route’s own error when a save fails', async () => {
     await render()
     saveError = 'decision-review: model rejected by the synthetic route'
-    await change('model.label', 'rejected-model')
+    await change('profile.model.label', 'rejected-model')
     await click('save')
     shown('save.error')
     shown('error.details')

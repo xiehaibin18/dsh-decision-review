@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval'
 import type {
+  ProfileProtocol,
   ReviewDecision,
   ReviewEngine,
   ReviewLatencyStats,
@@ -18,6 +19,9 @@ export type TrailEntry =
       session: string
       route: ReviewRoute
       engine?: ReviewEngine
+      profileId?: string
+      profileName?: string | null
+      protocol?: ProfileProtocol | null
       tool?: string
       callId?: string
       ms?: number
@@ -81,10 +85,10 @@ function nonNegNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
 }
 
-/** Normalize per-review token accounting from either Decisions API (where
- * `input_tokens` already includes cached read/write tokens) or DSH
- * `TokenUsage` (where `inputTokens`, `cacheReadTokens`, and `cacheWriteTokens`
- * are disjoint). Returns null when the record carries no recognized counts. */
+/** Normalize per-review token accounting from OpenAI Decisions / Responses
+ * (`input_tokens`, `output_tokens`, `input_tokens_details`), Google Decisions
+ * (`total_input_tokens`, `total_output_tokens`), or DSH `TokenUsage`
+ * (`inputTokens`, `cacheReadTokens`, `cacheWriteTokens`). */
 function parseReviewUsage(raw: unknown): Omit<UsageBucket, 'calls'> | null {
   if (!isRecord(raw)) return null
   const decisionsInput = nonNegNumber(raw.input_tokens)
@@ -96,6 +100,16 @@ function parseReviewUsage(raw: unknown): Omit<UsageBucket, 'calls'> | null {
       cachedTokens: details ? (nonNegNumber(details.cached_tokens) ?? 0) : 0,
       cacheWriteTokens: details ? (nonNegNumber(details.cache_write_tokens) ?? 0) : 0,
       outputTokens: decisionsOutput ?? 0,
+    }
+  }
+  const googleInput = nonNegNumber(raw.total_input_tokens)
+  const googleOutput = nonNegNumber(raw.total_output_tokens)
+  if (googleInput !== null || googleOutput !== null) {
+    return {
+      inputTokens: googleInput ?? 0,
+      cachedTokens: 0,
+      cacheWriteTokens: 0,
+      outputTokens: googleOutput ?? 0,
     }
   }
   const sessionInput = nonNegNumber(raw.inputTokens)

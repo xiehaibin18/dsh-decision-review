@@ -16,7 +16,15 @@ import {
 
 const BASE = 'http://127.0.0.1:3080/api/decision-review'
 const SECRET = 'sk-stored-secret'
-const INVALID_CHOICES = { engine: 'sessoin', denialRoute: 'fianl' }
+const INVALID_CHOICES = { activeProfileId: 'missing-profile', denialRoute: 'fianl' }
+const DECISION_PROFILE = {
+  id: 'openai-decisions',
+  name: 'OpenAI Decisions',
+  kind: 'decision',
+  protocol: 'openai-decisions',
+  endpoint: 'https://api.openai.com/v1/decisions',
+  model: 'gpt-6-luna',
+}
 
 describe('lenient normalization reports what it replaced', () => {
   beforeEach(() => {
@@ -26,10 +34,13 @@ describe('lenient normalization reports what it replaced', () => {
 
   test('falls back to the default threshold and lists the problem', () => {
     const problems = []
-    const settings = normalizeSettings({ tConf: 1.1, tAuth: 'high' }, { problems })
-    expect(settings).toMatchObject({ tConf: 0.28, tAuth: 0.55 })
+    const settings = normalizeSettings(
+      { activeProfileId: 'openai-decisions', profiles: [{ ...DECISION_PROFILE, tConf: 1.1, tAuth: 'high' }] },
+      { problems },
+    )
+    expect(settings.profiles[0]).toMatchObject({ tConf: 0.28, tAuth: 0.55 })
     expect(problems).toHaveLength(2)
-    expect(problems[0].issue).toEqual({ code: 'threshold', params: { field: 'tConf' } })
+    expect(problems[0].issue).toEqual({ code: 'threshold', params: { field: 'tConf', profile: 'OpenAI Decisions' } })
   })
 
   test('lists a dropped rule, a bad timeout and a non-list rules value', () => {
@@ -43,9 +54,14 @@ describe('lenient normalization reports what it replaced', () => {
 
   test('reports nothing for valid settings and still rejects a bad threshold on save', () => {
     const problems = []
-    normalizeSettings({ tConf: 0.8, timeoutMs: 20000 }, { problems })
+    normalizeSettings(
+      { activeProfileId: 'openai-decisions', profiles: [{ ...DECISION_PROFILE, tConf: 0.8 }], timeoutMs: 20000 },
+      { problems },
+    )
     expect(problems).toStrictEqual([])
-    expect(() => normalizeSettings({ tConf: 1.1 }, { strict: true })).toThrow(/tConf must be a number in \[0,1\]/)
+    expect(() => normalizeSettings({ profiles: [{ ...DECISION_PROFILE, tConf: 1.1 }] }, { strict: true })).toThrow(
+      /tConf must be a number in \[0,1\]/,
+    )
   })
 })
 
@@ -88,8 +104,8 @@ describe('invalid stored settings', () => {
     const payload = await configuration()
     expect(payload).toMatchObject({
       runtime: { paused: true },
-      problems: [{ code: 'threshold', params: { field: 'tConf' } }],
-      settings: { tConf: 0.28, hasApiKey: true },
+      problems: [{ code: 'threshold', params: { field: 'tConf', profile: 'OpenAI Decisions' } }],
+      settings: { profiles: [{ tConf: 0.28, hasApiKey: true }] },
     })
     expect(JSON.stringify(payload)).not.toContain(SECRET)
   })
@@ -126,12 +142,15 @@ describe('invalid stored settings', () => {
     const fetchDecisions = stubDecisionsFetch(() => makeAnswers())
     const config = await configuration()
     expect(config.runtime.paused).toBe(true)
-    expect(config.settings).toMatchObject({ endpoint: '', model: '' })
-    expect(config.problems).toEqual([{ code: 'endpoint' }, { code: 'model' }])
+    expect(config.settings.profiles[0]).toMatchObject({ endpoint: '', model: '' })
+    expect(config.problems).toEqual([
+      { code: 'endpoint', params: { profile: 'OpenAI Decisions' } },
+      { code: 'model', params: { profile: 'OpenAI Decisions' } },
+    ])
     await expect(review()).resolves.toHaveProperty('kind', 'deny')
     const smoke = await route('test').fetch(jsonRequest(`${BASE}/test`, { scenarios: ['allow'] }))
     expect(smoke.status).toBe(409)
-    const unrelatedSave = await route('save').fetch(jsonRequest(`${BASE}/save`, { settings: { tConf: 0.8 } }))
+    const unrelatedSave = await route('save').fetch(jsonRequest(`${BASE}/save`, { settings: { timeoutMs: 12000 } }))
     expect(unrelatedSave.status).toBe(400)
     expect(stored()).toStrictEqual(invalid)
     expect((await configuration()).runtime.paused).toBe(true)
@@ -139,7 +158,12 @@ describe('invalid stored settings', () => {
 
     const endpoint = 'https://review.example.test/decisions'
     const repaired = await route('save').fetch(
-      jsonRequest(`${BASE}/save`, { settings: { endpoint, model: 'review-model' } }),
+      jsonRequest(`${BASE}/save`, {
+        settings: {
+          activeProfileId: 'openai-decisions',
+          profiles: [{ ...DECISION_PROFILE, endpoint, model: 'review-model' }],
+        },
+      }),
     )
     expect(repaired.status).toBe(200)
     expect((await configuration()).runtime.paused).toBe(false)
@@ -156,7 +180,7 @@ describe('invalid stored settings', () => {
     expect(config.runtime.paused).toBe(false)
     expect(config.settings).not.toHaveProperty('stateBudget')
     const saved = await route('save').fetch(
-      jsonRequest(`${BASE}/save`, { settings: { model: 'review-model', stateBudget: {} } }),
+      jsonRequest(`${BASE}/save`, { settings: { timeoutMs: 12000, stateBudget: {} } }),
     )
     expect(saved.status).toBe(200)
     expect(stored()).not.toHaveProperty('stateBudget')
@@ -175,7 +199,7 @@ describe('invalid stored settings', () => {
     start({ apiKey: SECRET, [field]: bad })
     const payload = await configuration()
     expect(payload.runtime.paused).toBe(true)
-    expect(payload.problems).toEqual([{ code: 'threshold', params: { field } }])
+    expect(payload.problems).toEqual([{ code: 'threshold', params: { field, profile: 'OpenAI Decisions' } }])
     const fetchDecisions = stubDecisionsFetch(() =>
       makeAnswers({ risk: 'medium', overrides: { explicit_authorization: { type: 'predicate', probability: 0 } } }),
     )
@@ -187,26 +211,27 @@ describe('invalid stored settings', () => {
     start({ apiKey: SECRET, tConf: '0.8', tAuth: ' .5 ', timeoutMs: '20000' })
     const payload = await configuration()
     expect(payload.runtime.paused).toBe(false)
-    expect(payload.settings).toMatchObject({ tConf: 0.8, tAuth: 0.5, timeoutMs: 20000 })
+    expect(payload.settings).toMatchObject({ timeoutMs: 20000 })
+    expect(payload.settings.profiles[0]).toMatchObject({ tConf: 0.8, tAuth: 0.5 })
   })
 
   test.each(Object.entries(INVALID_CHOICES))(
     'keeps review stopped for unrecognized stored %s=%j',
     async (field, invalid) => {
-      start({ apiKey: SECRET, [field]: invalid })
+      start({ activeProfileId: 'session', profiles: [], [field]: invalid })
       const fetchDecisions = stubDecisionsFetch(() => makeAnswers({ risk: 'high' }))
       const payload = await configuration()
       expect(payload.runtime.paused).toBe(true)
-      expect(payload.problems).toEqual([{ code: field === 'denialRoute' ? 'denial_route' : 'engine' }])
+      expect(payload.problems).toEqual([{ code: field === 'denialRoute' ? 'denial_route' : 'active_profile' }])
       await expect(review()).resolves.toHaveProperty('kind', 'deny')
       expect(fetchDecisions).not.toHaveBeenCalled()
     },
   )
 
-  test.each([...Object.entries(INVALID_CHOICES), ['engine', null]])(
+  test.each([...Object.entries(INVALID_CHOICES), ['denialRoute', null]])(
     'rejects saving %s=%j without replacing the review policy',
     async (field, invalid) => {
-      const policy = { engine: 'session', denialRoute: 'final' }
+      const policy = { activeProfileId: 'session', profiles: [], denialRoute: 'final' }
       start(policy)
       const response = await route('save').fetch(jsonRequest(`${BASE}/save`, { settings: { [field]: invalid } }))
       expect(response.status).toBe(400)
@@ -256,18 +281,27 @@ describe('invalid stored settings', () => {
 
   test('resumes review once valid settings are saved, keeping the stored key', async () => {
     start({ apiKey: SECRET, tConf: 1.1 })
-    const saved = await route('save').fetch(jsonRequest(`${BASE}/save`, { settings: { tConf: 0.8 } }))
+    const saved = await route('save').fetch(
+      jsonRequest(`${BASE}/save`, {
+        settings: {
+          activeProfileId: 'openai-decisions',
+          profiles: [{ ...DECISION_PROFILE, tConf: 0.8 }],
+        },
+      }),
+    )
     expect(saved.status).toBe(200)
     expect((await saved.json()).problems).toStrictEqual([])
     expect((await configuration()).runtime.paused).toBe(false)
-    expect(stored()).toMatchObject({ tConf: 0.8, apiKey: SECRET })
+    expect(stored().profiles[0]).toMatchObject({ tConf: 0.8, apiKey: SECRET })
     stubDecisionsFetch(() => makeAnswers())
     await expect(review()).resolves.toStrictEqual({ kind: 'allow' })
   })
 
   test('keeps a rejected save from clearing the problem', async () => {
     start({ apiKey: SECRET, tConf: 1.1 })
-    const rejected = await route('save').fetch(jsonRequest(`${BASE}/save`, { settings: { tConf: 2 } }))
+    const rejected = await route('save').fetch(
+      jsonRequest(`${BASE}/save`, { settings: { profiles: [{ ...DECISION_PROFILE, tConf: 2 }] } }),
+    )
     expect(rejected.status).toBe(400)
     expect((await configuration()).runtime.paused).toBe(true)
   })
@@ -275,9 +309,13 @@ describe('invalid stored settings', () => {
   test('backs up an unreadable file before a save replaces it', async () => {
     const broken = '{ "apiKey": "sk-only-copy", '
     start(broken)
-    const saved = await route('save').fetch(jsonRequest(`${BASE}/save`, { settings: { model: 'repaired' } }))
+    const saved = await route('save').fetch(
+      jsonRequest(`${BASE}/save`, {
+        settings: { activeProfileId: 'openai-decisions', profiles: [{ ...DECISION_PROFILE, model: 'repaired' }] },
+      }),
+    )
     expect(saved.status).toBe(200)
-    expect(stored().model).toBe('repaired')
+    expect(stored().profiles[0].model).toBe('repaired')
     const backups = fs
       .readdirSync(profileDir)
       .filter((name) => name.startsWith('decision-review.settings.json.invalid-'))
@@ -287,7 +325,11 @@ describe('invalid stored settings', () => {
 
   test('does not back anything up when the file was merely out of range', async () => {
     start({ apiKey: SECRET, tConf: 1.1 })
-    await route('save').fetch(jsonRequest(`${BASE}/save`, { settings: { tConf: 0.8 } }))
+    await route('save').fetch(
+      jsonRequest(`${BASE}/save`, {
+        settings: { activeProfileId: 'openai-decisions', profiles: [{ ...DECISION_PROFILE, tConf: 0.8 }] },
+      }),
+    )
     expect(fs.readdirSync(profileDir).filter((name) => name.includes('.invalid-'))).toStrictEqual([])
   })
 })

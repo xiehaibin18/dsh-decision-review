@@ -84,7 +84,7 @@ JUnit 位于 `artifacts/test/junit.xml`，文本覆盖率输出到日志，LCOV 
 
 ```sh
 bun run verify:host --dsh /usr/local/bin/dsh dist
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.7.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.8.0.tgz
 ```
 
 CI 不安装或启动真实 DSH，也不声称完成宿主验收。该入口的隔离及范围见[宿主验收说明](host-verification.md)。禁止用真实模型、真实用户 profile 或运行中宿主代替测试 fixtures。

@@ -12,6 +12,7 @@ import {
 import type { ReviewApi } from './api.js'
 import { HighlightedCode } from './highlighted-code.js'
 import type { ResolveText, Translate } from './messages.js'
+import { formatProfileLabel } from './profiles.js'
 import { Button } from './ui/button.js'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from './ui/collapsible.js'
 
@@ -267,6 +268,11 @@ export function PendingApprovalCard({ t, resolveText, pending, actions }: Pendin
                 <path d="M12 16h.01" />
               </svg>
               <span className="decision-review-approval-brand">{t('approval.brand')}</span>
+              {pending.profile && (
+                <span className="decision-review-approval-profile" data-kind={pending.profile.kind}>
+                  {formatProfileLabel(t, pending.profile)}
+                </span>
+              )}
               <span className="decision-review-approval-risk" data-risk={pending.risk}>
                 {t(`test.risk.${pending.risk}`)}
               </span>

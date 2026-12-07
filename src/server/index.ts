@@ -15,8 +15,26 @@ import { decisionsClassifyRiskEffect, decisionsMessages, toComposeInput, validat
 import { fromAbortablePromise, runTracked } from './effect-util.js'
 import { WorkingDirectoryError, type ReviewFailure } from './errors.js'
 import { findAssistantMessageForCall } from './explain-engine.js'
+import {
+  googleDecisionsBody,
+  googleDecisionsClassifyRiskEffect,
+  googleDecisionsInput,
+  validateGoogleAnswers,
+} from './google-decisions-engine.js'
 import { isRecord } from './json.js'
 import { buildPendingReview } from './pending-store.js'
+import {
+  parseResponsesPayload,
+  responsesBody,
+  responsesClassifyRiskEffect,
+  responsesInputMessages,
+} from './responses-engine.js'
+import {
+  createRateLimitGate,
+  fetchWithRateLimitRetryEffect,
+  parseDurationHeaderMs,
+  parseRetryAfterMs,
+} from './rate-limit.js'
 import { AUTO_PRESENTATION, askUser, denied, failed, humanWhy, settingsInvalidDecision } from './review-outcome.js'
 import { guarded, reviewRoutes } from './routes.js'
 import {
@@ -30,15 +48,18 @@ import {
   type PluginServices,
 } from './services.js'
 import { readDecision, sessionClassifyRiskEffect } from './session-engine.js'
-import { normalizeSettings, SETTINGS_FILE } from './settings.js'
+import { normalizeSettings, resolveActiveProfile, SETTINGS_FILE, summarizeProfile } from './settings.js'
 import { snapshotAutoReview } from './snapshot.js'
 import { createReviewTrail, type ReviewRoute } from './trail.js'
 import { composeDecision } from './verdict.js'
 
 export { decisionsMessages, toComposeInput, validateAnswers }
+export { googleDecisionsBody, googleDecisionsInput, validateGoogleAnswers }
+export { parseResponsesPayload, responsesBody, responsesInputMessages }
+export { createRateLimitGate, fetchWithRateLimitRetryEffect, parseDurationHeaderMs, parseRetryAfterMs }
 export { humanWhy }
 export { readDecision }
-export { normalizeSettings }
+export { normalizeSettings, resolveActiveProfile }
 export { createReviewTrail }
 export { composeDecision }
 
@@ -148,6 +169,38 @@ function resolvePtcBudgetMs(ctx: Context, args: unknown): number {
   return defaultMs
 }
 
+interface PtcDeadlinePauseLease {
+  resume(): void
+}
+
+function pausePtcDeadline(
+  ctx: Context,
+  callId: unknown,
+  reason: string,
+  signal?: AbortSignal,
+): PtcDeadlinePauseLease | null {
+  const bail: unknown = Reflect.get(ctx, 'bail')
+  if (typeof bail !== 'function' || callId === undefined) return null
+  const result: unknown = Reflect.apply(bail, ctx, [
+    'ptc/pause-deadline',
+    { callId, reason, ...(signal === undefined ? {} : { signal }) },
+  ])
+  if (!isRecord(result) || typeof result.resume !== 'function') return null
+  const resume = result.resume
+  return {
+    resume() {
+      Reflect.apply(resume, result, [])
+    },
+  }
+}
+
+function supportsPtcDeadlinePause(ctx: Context, callId: unknown): boolean {
+  const bail: unknown = Reflect.get(ctx, 'bail')
+  if (typeof bail !== 'function' || callId === undefined) return false
+  const status: unknown = Reflect.apply(bail, ctx, ['ptc/deadline-status', callId])
+  return isRecord(status) && typeof status.paused === 'boolean'
+}
+
 interface EngineReviewOutput {
   readonly decision: ReviewDecision
   readonly telemetry: {
@@ -174,6 +227,8 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
   const state = yield* ReviewRuntimeState
 
   const { settings, problems } = yield* store.snapshot
+  const activeProfile = resolveActiveProfile(settings)
+  const profileSummary = summarizeProfile(activeProfile)
   const shown = state.shownSchemasFor(agent.session)
 
   // Structurally read-only calls have no side effects to judge; keep the
@@ -193,7 +248,10 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
           yield* trail.record({
             event: 'review',
             session: agent.session.id,
-            engine: settings.engine,
+            engine: activeProfile.kind,
+            profileId: profileSummary.id,
+            profileName: profileSummary.name,
+            protocol: profileSummary.protocol,
             tool: exec.name,
             callId: exec.callId,
             route: 'fail',
@@ -218,11 +276,42 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
           decision: settingsInvalidDecision(problems.map(({ detail }) => detail)),
           telemetry: { ms: 0, answers: null, usage: null },
         })
-      : settings.engine === 'session'
+      : activeProfile.kind === 'session'
         ? sessionClassifyRiskEffect(ctx, agent, exec, exec.signal, shown, settings)
-        : decisionsClassifyRiskEffect(ctx, agent, exec, exec.signal, shown, settings, diagnostics)
+        : activeProfile.kind === 'llm'
+          ? responsesClassifyRiskEffect(ctx, agent, exec, exec.signal, shown, activeProfile, settings, state.rateLimit)
+          : activeProfile.protocol === 'google-decisions'
+            ? googleDecisionsClassifyRiskEffect(
+                ctx,
+                agent,
+                exec,
+                exec.signal,
+                shown,
+                activeProfile,
+                settings,
+                state.rateLimit,
+              )
+            : decisionsClassifyRiskEffect(
+                ctx,
+                agent,
+                exec,
+                exec.signal,
+                shown,
+                activeProfile,
+                settings,
+                diagnostics,
+                state.rateLimit,
+              )
 
-  const reviewResult = yield* Effect.result(classify)
+  const reviewPauseLease =
+    exec.parent !== undefined ? pausePtcDeadline(ctx, exec.callId, 'decision-review', exec.signal) : null
+  const reviewResult = yield* Effect.result(classify).pipe(
+    Effect.ensuring(
+      Effect.sync(() => {
+        reviewPauseLease?.resume()
+      }),
+    ),
+  )
 
   if (!state.isAccepting()) return { kind: 'cancel' }
   if (Result.isFailure(reviewResult)) {
@@ -230,7 +319,10 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
     yield* trail.record({
       event: 'review',
       session: agent.session.id,
-      engine: settings.engine,
+      engine: activeProfile.kind,
+      profileId: profileSummary.id,
+      profileName: profileSummary.name,
+      protocol: profileSummary.protocol,
       tool: exec.name,
       callId: exec.callId,
       route: 'fail',
@@ -244,7 +336,10 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
     trail.record({
       event: 'review',
       session: agent.session.id,
-      engine: settings.engine,
+      engine: activeProfile.kind,
+      profileId: profileSummary.id,
+      profileName: profileSummary.name,
+      protocol: profileSummary.protocol,
       tool: exec.name,
       callId: exec.callId,
       route,
@@ -287,7 +382,10 @@ const evaluatePreExecute = Effect.fnUntraced(function* (
   yield* record('ask')
   if (!exec.signal.aborted) {
     const rootCallId = String(exec.rootCallId ?? exec.callId)
-    const ptcDeadlineAt = exec.parent !== undefined ? state.ptcDeadlines.get(agent.session.id, rootCallId) : null
+    const ptcDeadlineAt =
+      exec.parent !== undefined && !supportsPtcDeadlinePause(ctx, exec.callId)
+        ? state.ptcDeadlines.get(agent.session.id, rootCallId)
+        : null
     yield* pending.stage(
       agent.session.id,
       buildPendingReview(exec, decision, telemetry.answers, settings, ptcDeadlineAt),
@@ -411,6 +509,8 @@ export function apply(ctx: Context): void {
       'approval/request',
       async (req, next) => {
         const callId = req.callId
+        const approvalPauseLease =
+          callId !== undefined ? pausePtcDeadline(ctx, callId, 'decision-review:approval', req.signal) : null
         let clearPending: (() => void) | undefined
         if (callId !== undefined) {
           clearPending = () => {
@@ -436,6 +536,7 @@ export function apply(ctx: Context): void {
           )
           return outcome
         } finally {
+          approvalPauseLease?.resume()
           if (clearPending !== undefined) {
             req.signal?.removeEventListener('abort', clearPending)
             clearPending()
@@ -486,5 +587,8 @@ export function apply(ctx: Context): void {
       `[decision-review] review is STOPPED and calls that need it are denied until valid settings are saved from the plugin page: ${holder.problems.map(({ detail }) => detail).join('; ')}`,
     )
   }
-  console.info(`[decision-review] ready: engine=${holder.settings.engine} endpoint=${holder.settings.endpoint}`)
+  const active = resolveActiveProfile(holder.settings)
+  console.info(
+    `[decision-review] ready: profile=${active.id} kind=${active.kind}${active.kind === 'session' ? '' : ` protocol=${active.protocol} endpoint=${active.endpoint}`}`,
+  )
 }

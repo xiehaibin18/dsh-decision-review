@@ -12,6 +12,7 @@ import {
   type PendingReviewStore,
   type PtcDeadlineTracker,
 } from './pending-store.js'
+import { createRateLimitGate, type RateLimitGate } from './rate-limit.js'
 import {
   loadSettings,
   mergeSettingsUpdate,
@@ -156,6 +157,7 @@ export class ReviewRuntimeState extends Context.Service<
     readonly activeCount: () => number
     readonly shownSchemasFor: (session: Session) => ShownSchemas
     readonly ptcDeadlines: PtcDeadlineTracker
+    readonly rateLimit: RateLimitGate
   }
 >()('@local/decision-review/ReviewRuntimeState') {
   static readonly layer = Layer.effect(
@@ -165,6 +167,7 @@ export class ReviewRuntimeState extends Context.Service<
       const routeFibers = yield* FiberSet.make()
       const shownBySession = new WeakMap<Session, ShownSchemas>()
       const ptcDeadlines = createPtcDeadlineTracker()
+      const rateLimit = createRateLimitGate()
       let accepting = true
       return ReviewRuntimeState.of({
         reviewFibers,
@@ -183,6 +186,7 @@ export class ReviewRuntimeState extends Context.Service<
           return shown
         },
         ptcDeadlines,
+        rateLimit,
       })
     }),
   )

@@ -3,34 +3,43 @@ import * as React from 'react'
 import {
   EXEMPT_TOOL_MAX_COUNT,
   RULE_MAX_COUNT,
-  THRESHOLDS,
+  SESSION_PROFILE_ID,
   type ConfigResponse,
   type DenialRoute,
+  type ProfileProtocol,
+  type PublicCustomProfile,
   type PublicSettings,
-  type ReviewEngine,
   type SettingsUpdate,
   type TestResult,
-  type Threshold,
 } from '../shared/contracts.js'
-import { numericValue } from '../shared/decimal-number.js'
 import { reportError, type ApiError, type ReviewApi } from './api.js'
 import { ChoiceField } from './choice-field.js'
 import { SettingField, TechnicalDetails } from './components.js'
 import { formatExemptTools, parseExemptToolsInput } from './exempt-tools.js'
 import { settingsIssueText, type ResolveText, type Translate } from './messages.js'
+import { ProfilesEditor } from './profiles-editor.js'
+import {
+  createDraftProfile,
+  formatProtocolLabel,
+  toDraftProfiles,
+  toProfileUpdates,
+  validateDraftProfile,
+  type DraftCustomProfile,
+} from './profiles.js'
 import { RulesEditor } from './rules-editor.js'
 import { draftRules, ruleData, validateRules, type DraftRule, type RuleChanges } from './rules.js'
 import { SmokeTest } from './smoke-test.js'
 import { NOTE } from './styles.js'
-import { ThresholdEditor } from './threshold-editor.js'
 import { formatTimeoutSeconds, parseTimeoutSeconds, TIMEOUT_SECONDS_RANGE } from './timeout.js'
 import { Button } from './ui/button.js'
 import { Input } from './ui/input.js'
-import { PasswordInput } from './ui/password-input.js'
 
-type TextField = 'endpoint' | 'model'
-type DraftSettings = Omit<PublicSettings, 'rules' | 'exemptTools' | 'timeoutMs' | Threshold> &
-  Record<Threshold, number | string> & { timeoutSeconds: string; exemptToolsInput: string }
+interface DraftSharedSettings {
+  activeProfileId: string
+  denialRoute: DenialRoute
+  timeoutSeconds: string
+  exemptToolsInput: string
+}
 
 interface ConfigPanelProps {
   t: Translate
@@ -80,9 +89,15 @@ export function ConfigPanel({ t, resolveText, api }: ConfigPanelProps) {
 }
 
 function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps & { initialConfig: ConfigResponse }) {
-  const { rules: storedRules, ...initialFields } = initialConfig.settings
-  const [settings, setSettings] = React.useState(() => draftSettings(initialFields))
-  const [rules, setRules] = React.useState<DraftRule[]>(() => draftRules(storedRules, { current: 1 }))
+  const [shared, setShared] = React.useState<DraftSharedSettings>(() => draftShared(initialConfig.settings))
+  const [profiles, setProfiles] = React.useState<DraftCustomProfile[]>(() =>
+    toDraftProfiles(initialConfig.settings.profiles),
+  )
+  const [selectedProfileId, setSelectedProfileId] = React.useState<string>(() => {
+    const broken = initialConfig.settings.profiles.find((p) => p.endpoint === '' || p.model === '')
+    return broken?.id ?? initialConfig.settings.activeProfileId
+  })
+  const [rules, setRules] = React.useState<DraftRule[]>(() => draftRules(initialConfig.settings.rules, { current: 1 }))
   const [problems, setProblems] = React.useState(initialConfig.problems)
   const [error, setError] = React.useState<ApiError | null>(null)
   const [saving, setSaving] = React.useState(false)
@@ -90,10 +105,9 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
   const [testing, setTesting] = React.useState(false)
   const [results, setResults] = React.useState<TestResult[] | null>(null)
   const [showMissing, setShowMissing] = React.useState(false)
-  // The form holds a typed replacement key or a request to remove the stored key.
-  const [apiKeyInput, setApiKeyInput] = React.useState('')
-  const [clearKey, setClearKey] = React.useState(false)
-  const [baseline, setBaseline] = React.useState(() => savedForm(settings, rules, initialFields))
+  const [baseline, setBaseline] = React.useState(() =>
+    savedForm(shared, profiles, rules, initialConfig.settings.profiles),
+  )
   const nextRuleId = React.useRef(rules.length + 1)
   const lastAddedId = React.useRef<number | null>(null)
   // A save response must not overwrite edits made while it was in flight.
@@ -102,7 +116,6 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
   const testRequest = React.useRef<AbortController | null>(null)
 
   React.useEffect(() => {
-    // Fast Refresh can restart the effect while retaining the form state.
     if (saveRequest.current?.signal.aborted) {
       saveRequest.current = null
       setSaving(false)
@@ -117,29 +130,29 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
     }
   }, [])
 
-  // A running preview can retain a baseline created before the threshold editor was added.
-  const savedThresholds = baseline.thresholds ?? initialConfig.settings
-  const isDecisions = settings.engine === 'decisions'
-  const repairingDecisions = !isDecisions && baseline.needsDecisionsRepair
-  const showDecisionsFields = isDecisions || repairingDecisions
-  const dirty = formSnapshot(settings, rules, apiKeyInput, clearKey) !== baseline.snapshot
+  const activeCustom = profiles.find((profile) => profile.id === shared.activeProfileId) ?? null
+  const activeKind = activeCustom?.kind ?? 'session'
+  const selectedCustom = profiles.find((profile) => profile.id === selectedProfileId) ?? null
+  const smokeTarget = selectedCustom ?? activeCustom
+  const dirty = formSnapshot(shared, profiles, rules) !== baseline.snapshot
   const validation = validateRules(rules)
-  const parsedThresholds = parseThresholds(settings)
-  const invalidThresholds = isDecisions ? THRESHOLDS.filter((field) => parsedThresholds[field] === null) : []
-  const timeoutMs = parseTimeoutSeconds(settings.timeoutSeconds)
-  const parsedExemptTools = parseExemptToolsInput(settings.exemptToolsInput)
+  const timeoutMs = parseTimeoutSeconds(shared.timeoutSeconds)
+  const parsedExemptTools = parseExemptToolsInput(shared.exemptToolsInput)
+  const profileValidations = profiles.map((profile) => ({
+    profile,
+    result: validateDraftProfile(profile),
+  }))
+  const invalidProfiles = profileValidations.filter(({ result }) => !result.valid)
   const invalidFieldNames = [
+    ...invalidProfiles.map(({ profile }) => profile.name.trim() || profile.id),
     ...(timeoutMs === null ? [t('timeout.label')] : []),
     ...(!parsedExemptTools.ok ? [t('exempt.label')] : []),
-    ...invalidThresholds,
   ]
   const timeoutError = showMissing && timeoutMs === null ? t('issue.timeout', TIMEOUT_SECONDS_RANGE) : null
   const exemptToolsError = showMissing && !parsedExemptTools.ok ? settingsIssueText(t, parsedExemptTools.issue) : null
-  const keyStatus = clearKey ? t('apikey.clear.pending') : settings.hasApiKey ? t('apikey.saved') : ''
   const { runtime } = initialConfig
   const runtimeState = !runtime ? 'runtime.pending' : runtime.accepting ? 'runtime.accepting' : 'runtime.closed'
   const statusKind = problems.length ? 'paused' : !runtime ? 'pending' : runtime.accepting ? 'accepting' : 'closed'
-  // Both config and save return the current problems. Runtime is a load-time snapshot.
   const status = t(problems.length ? 'runtime.paused' : runtimeState)
 
   function clearSmokeTest() {
@@ -155,9 +168,45 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
     if (error?.key === 'test.error') setError(null)
   }
 
-  function setField<K extends keyof DraftSettings>(field: K, value: DraftSettings[K]) {
+  function setSharedField<K extends keyof DraftSharedSettings>(field: K, value: DraftSharedSettings[K]) {
     markEdited()
-    setSettings((prev) => ({ ...prev, [field]: value }))
+    setShared((prev) => ({ ...prev, [field]: value }))
+  }
+
+  function selectProfile(id: string) {
+    setSelectedProfileId(id)
+    clearSmokeTest()
+  }
+
+  function activateProfile(id: string) {
+    markEdited()
+    setShared((prev) => ({ ...prev, activeProfileId: id }))
+    setSelectedProfileId(id)
+  }
+
+  function addProfile(protocol: ProfileProtocol) {
+    const next = createDraftProfile(protocol, profiles)
+    markEdited()
+    setProfiles((prev) => [...prev, next])
+    setSelectedProfileId(next.id)
+  }
+
+  function updateProfile(id: string, updater: (prev: DraftCustomProfile) => DraftCustomProfile) {
+    markEdited()
+    setProfiles((prev) => prev.map((profile) => (profile.id === id ? updater(profile) : profile)))
+  }
+
+  function removeProfile(id: string) {
+    markEdited()
+    const nextProfiles = profiles.filter((profile) => profile.id !== id)
+    const nextActiveId = shared.activeProfileId === id ? SESSION_PROFILE_ID : shared.activeProfileId
+    setProfiles(nextProfiles)
+    if (shared.activeProfileId === id) {
+      setShared((prev) => ({ ...prev, activeProfileId: SESSION_PROFILE_ID }))
+    }
+    if (selectedProfileId === id) {
+      setSelectedProfileId(nextActiveId)
+    }
   }
 
   function addRule() {
@@ -179,10 +228,12 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
   }
 
   function focusInvalidSetting(event: React.MouseEvent<HTMLButtonElement>) {
+    const firstBroken = invalidProfiles[0]
+    if (firstBroken && selectedProfileId !== firstBroken.profile.id) {
+      setSelectedProfileId(firstBroken.profile.id)
+    }
     const panel = event.currentTarget.closest('.decision-review-panel')
-    const input = panel?.querySelector<HTMLInputElement>(
-      'input.decision-review-timeout[aria-invalid=true], input.decision-review-exempt-tools[aria-invalid=true], input.decision-review-threshold-value[aria-invalid=true]',
-    )
+    const input = panel?.querySelector<HTMLInputElement>('input[aria-invalid=true]')
     const details = input?.closest('details')
     if (details) details.open = true
     input?.focus()
@@ -190,27 +241,22 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
 
   async function save() {
     if (saveRequest.current) return
-    if (!validation.valid || timeoutMs === null || !parsedExemptTools.ok || invalidThresholds.length) {
+    if (!validation.valid || timeoutMs === null || !parsedExemptTools.ok || invalidProfiles.length > 0) {
       setShowMissing(true)
+      if (invalidProfiles.length > 0 && !invalidProfiles.some(({ profile }) => profile.id === selectedProfileId)) {
+        setSelectedProfileId(invalidProfiles[0].profile.id)
+      }
       return
     }
     const startVersion = editVersion.current
-    const { hasApiKey, timeoutSeconds, exemptToolsInput, ...fields } = settings
-    const { tConf, tHighPred, tMedPred, tStrongPred, tAuth } = parsedThresholds
     const update: SettingsUpdate = {
-      ...fields,
-      // When following the session, a hidden invalid draft must not replace the last saved value.
-      tConf: tConf ?? savedThresholds.tConf,
-      tHighPred: tHighPred ?? savedThresholds.tHighPred,
-      tMedPred: tMedPred ?? savedThresholds.tMedPred,
-      tStrongPred: tStrongPred ?? savedThresholds.tStrongPred,
-      tAuth: tAuth ?? savedThresholds.tAuth,
+      activeProfileId: shared.activeProfileId,
+      profiles: toProfileUpdates(profiles, baseline.savedById),
+      denialRoute: shared.denialRoute,
       timeoutMs,
       rules: ruleData(validation.rules),
       exemptTools: parsedExemptTools.tools,
     }
-    if (apiKeyInput !== '') update.apiKey = apiKeyInput
-    if (clearKey) update.clearApiKey = true
     const controller = new AbortController()
     const { signal } = controller
     saveRequest.current = controller
@@ -221,18 +267,23 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
     try {
       const payload = await api.saveSettings(update, signal)
       if (signal.aborted) return
-      const { rules: persistedRules, ...persistedFields } = payload.settings
-      const savedFields = draftSettings(persistedFields)
-      const savedRules = draftRules(persistedRules, nextRuleId, rules)
-      setBaseline(savedForm(savedFields, savedRules, persistedFields))
+      const persistedShared = draftShared(payload.settings)
+      const persistedProfiles = toDraftProfiles(payload.settings.profiles)
+      const persistedRules = draftRules(payload.settings.rules, nextRuleId, rules)
+      setBaseline(savedForm(persistedShared, persistedProfiles, persistedRules, payload.settings.profiles))
       if (editVersion.current === startVersion) {
-        setSettings(savedFields)
-        setRules(savedRules)
-        setApiKeyInput('')
-        setClearKey(false)
+        setShared(persistedShared)
+        setProfiles(persistedProfiles)
+        setRules(persistedRules)
         setShowMissing(false)
       } else {
-        setSettings((prev) => ({ ...prev, hasApiKey: savedFields.hasApiKey }))
+        const persistedById = new Map(payload.settings.profiles.map((p) => [p.id, p]))
+        setProfiles((prev) =>
+          prev.map((p) => {
+            const matched = persistedById.get(p.id)
+            return matched ? { ...p, hasApiKey: matched.hasApiKey } : p
+          }),
+        )
       }
       setSaved(true)
       setProblems(payload.problems)
@@ -247,7 +298,7 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
   }
 
   async function runTest() {
-    if (testRequest.current || saveRequest.current || !isDecisions || dirty) return
+    if (testRequest.current || saveRequest.current || !smokeTarget || dirty) return
     const controller = new AbortController()
     const { signal } = controller
     testRequest.current = controller
@@ -255,7 +306,7 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
     setResults(null)
     setError(null)
     try {
-      const payload = await api.runSmokeTest(signal)
+      const payload = await api.runSmokeTest(signal, smokeTarget.id)
       if (!signal.aborted) setResults(payload.results)
     } catch (err) {
       if (!signal.aborted) setError(reportError('test.error', err))
@@ -265,22 +316,6 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
         setTesting(false)
       }
     }
-  }
-
-  function textInput(field: TextField, label: string, inputMode?: React.HTMLAttributes<HTMLInputElement>['inputMode']) {
-    return (
-      <SettingField label={label}>
-        {(control) => (
-          <Input
-            {...control}
-            type="text"
-            inputMode={inputMode}
-            value={settings[field]}
-            onValueChange={(value) => setField(field, value)}
-          />
-        )}
-      </SettingField>
-    )
   }
 
   return (
@@ -299,6 +334,7 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
         </div>
         <p className="decision-review-subtitle">{t('panel.desc')}</p>
       </header>
+
       {problems.length > 0 && (
         <div role="alert" className="decision-review-alert">
           <div className="decision-review-alert-title">
@@ -320,71 +356,35 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
         </div>
       )}
 
-      <section className="decision-review-card decision-review-section">
-        <ChoiceField<ReviewEngine>
-          label={t('engine.label')}
-          hint={t('engine.hint')}
-          value={settings.engine}
-          items={[
-            { value: 'decisions', label: t('engine.decisions') },
-            { value: 'session', label: t('engine.session') },
-          ]}
-          onChange={(value) => setField('engine', value)}
-        />
-        {repairingDecisions && <p className="decision-review-repair-note">{t('engine.repair')}</p>}
-        {showDecisionsFields && (
-          <div className="decision-review-subpanel">
-            {textInput('endpoint', t('endpoint.label'), 'url')}
-            {isDecisions && (
-              <SettingField label={t('apikey.label')} hint={[keyStatus, t('apikey.hint')].filter(Boolean).join(' ')}>
-                {(control) => (
-                  <div className="decision-review-apikey-row">
-                    <PasswordInput
-                      {...control}
-                      autoComplete="new-password"
-                      value={apiKeyInput}
-                      placeholder={settings.hasApiKey && !clearKey ? t('apikey.placeholder') : undefined}
-                      onValueChange={(next) => {
-                        markEdited()
-                        setApiKeyInput(next)
-                      }}
-                      disabled={clearKey}
-                      showLabel={t('apikey.show')}
-                      hideLabel={t('apikey.hide')}
-                      className="decision-review-apikey-input"
-                    />
-                    {settings.hasApiKey && (
-                      <Button
-                        variant={clearKey ? 'outline' : 'destructive'}
-                        className="decision-review-apikey-clear"
-                        onClick={() => {
-                          markEdited()
-                          setApiKeyInput('')
-                          setClearKey(!clearKey)
-                        }}
-                      >
-                        {t(clearKey ? 'apikey.clear.undo' : 'apikey.clear')}
-                      </Button>
-                    )}
-                  </div>
-                )}
-              </SettingField>
-            )}
-            {textInput('model', t('model.label'))}
-          </div>
-        )}
-      </section>
+      <ProfilesEditor
+        t={t}
+        activeProfileId={shared.activeProfileId}
+        selectedProfileId={selectedProfileId}
+        profiles={profiles}
+        savedById={baseline.savedById}
+        showErrors={showMissing}
+        hasBrokenProfiles={invalidProfiles.length > 0 && (showMissing || problems.length > 0)}
+        onSelectProfile={selectProfile}
+        onActivateProfile={activateProfile}
+        onAddProfile={addProfile}
+        onUpdateProfile={updateProfile}
+        onRemoveProfile={removeProfile}
+      />
 
       <section className="decision-review-card decision-review-section">
+        <div className="decision-review-section-header">
+          <h2 className="decision-review-section-title">{t('shared.title')}</h2>
+          <p className="decision-review-field-description">{t('shared.desc')}</p>
+        </div>
         <ChoiceField<DenialRoute>
           label={t('denialroute.label')}
           hint={t('denialroute.hint')}
-          value={settings.denialRoute ?? 'ask'}
+          value={shared.denialRoute ?? 'ask'}
           items={[
             { value: 'ask', label: t('denialroute.ask') },
             { value: 'final', label: t('denialroute.final') },
           ]}
-          onChange={(value) => setField('denialRoute', value)}
+          onChange={(value) => setSharedField('denialRoute', value)}
         />
         <hr className="decision-review-divider" />
         <SettingField label={t('timeout.label')} hint={t('timeout.hint', TIMEOUT_SECONDS_RANGE)} error={timeoutError}>
@@ -393,8 +393,8 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
               {...control}
               type="text"
               inputMode="decimal"
-              value={settings.timeoutSeconds}
-              onValueChange={(value) => setField('timeoutSeconds', value)}
+              value={shared.timeoutSeconds}
+              onValueChange={(value) => setSharedField('timeoutSeconds', value)}
               aria-invalid={timeoutError ? true : undefined}
               className="decision-review-timeout"
             />
@@ -410,9 +410,9 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
             <Input
               {...control}
               type="text"
-              value={settings.exemptToolsInput}
+              value={shared.exemptToolsInput}
               placeholder={t('exempt.placeholder')}
-              onValueChange={(value) => setField('exemptToolsInput', value)}
+              onValueChange={(value) => setSharedField('exemptToolsInput', value)}
               aria-invalid={exemptToolsError ? true : undefined}
               className="decision-review-exempt-tools"
             />
@@ -422,7 +422,7 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
 
       <RulesEditor
         t={t}
-        engine={settings.engine}
+        engine={activeKind}
         rules={rules}
         validation={validation}
         showMissing={showMissing}
@@ -431,16 +431,6 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
         onChange={changeRule}
         onRemove={removeRule}
       />
-      {isDecisions && (
-        <ThresholdEditor
-          t={t}
-          values={settings}
-          parsedValues={parsedThresholds}
-          savedValues={savedThresholds}
-          onChange={setField}
-          showErrors={showMissing}
-        />
-      )}
 
       <div className="decision-review-action-bar">
         <Button
@@ -486,7 +476,14 @@ function SettingsForm({ t, resolveText, api, initialConfig }: ConfigPanelProps &
       <SmokeTest
         t={t}
         resolveText={resolveText}
-        isDecisions={isDecisions}
+        target={
+          smokeTarget
+            ? {
+                name: smokeTarget.name.trim() || smokeTarget.id,
+                protocolLabel: formatProtocolLabel(t, smokeTarget.protocol),
+              }
+            : null
+        }
         dirty={dirty}
         saving={saving}
         running={testing}
@@ -541,43 +538,27 @@ function RequestError({ t, error }: { t: Translate; error: ApiError }) {
   )
 }
 
-function draftSettings({ timeoutMs, exemptTools, ...fields }: Omit<PublicSettings, 'rules'>): DraftSettings {
+function draftShared(settings: PublicSettings): DraftSharedSettings {
   return {
-    ...fields,
-    timeoutSeconds: formatTimeoutSeconds(timeoutMs),
-    exemptToolsInput: formatExemptTools(exemptTools ?? []),
+    activeProfileId: settings.activeProfileId,
+    denialRoute: settings.denialRoute,
+    timeoutSeconds: formatTimeoutSeconds(settings.timeoutMs),
+    exemptToolsInput: formatExemptTools(settings.exemptTools ?? []),
   }
 }
 
-function formSnapshot(fields: DraftSettings, rules: DraftRule[], apiKeyInput: string, clearKey: boolean) {
-  return JSON.stringify([fields, ruleData(rules), apiKeyInput, clearKey])
+function formSnapshot(shared: DraftSharedSettings, profiles: readonly DraftCustomProfile[], rules: DraftRule[]) {
+  return JSON.stringify([shared, profiles, ruleData(rules)])
 }
 
-function parseThresholds(draft: Record<Threshold, number | string>): Record<Threshold, number | null> {
-  const parse = (value: number | string) => {
-    const score = numericValue(value)
-    return Number.isFinite(score) && score >= 0 && score <= 1 ? score : null
-  }
+function savedForm(
+  shared: DraftSharedSettings,
+  profiles: readonly DraftCustomProfile[],
+  rules: DraftRule[],
+  persistedProfiles: readonly PublicCustomProfile[],
+) {
   return {
-    tConf: parse(draft.tConf),
-    tHighPred: parse(draft.tHighPred),
-    tMedPred: parse(draft.tMedPred),
-    tStrongPred: parse(draft.tStrongPred),
-    tAuth: parse(draft.tAuth),
-  }
-}
-
-function savedForm(fields: DraftSettings, rules: DraftRule[], thresholds: Record<Threshold, number>) {
-  return {
-    snapshot: formSnapshot(fields, rules, '', false),
-    thresholds: {
-      tConf: thresholds.tConf,
-      tHighPred: thresholds.tHighPred,
-      tMedPred: thresholds.tMedPred,
-      tStrongPred: thresholds.tStrongPred,
-      tAuth: thresholds.tAuth,
-    },
-    // The host exposes an invalid stored endpoint or model as an empty field.
-    needsDecisionsRepair: fields.endpoint === '' || fields.model === '',
+    snapshot: formSnapshot(shared, profiles, rules),
+    savedById: new Map(persistedProfiles.map((profile) => [profile.id, profile])),
   }
 }

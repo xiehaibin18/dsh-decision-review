@@ -1,15 +1,31 @@
 import type {
+  ActiveProfileSummary,
+  CustomProfile,
   ExplainResponse,
   PendingReview,
   ReviewStats,
   TestResult,
   TestScenarioName,
 } from '../src/shared/contracts.js'
-import { THRESHOLD_DEFAULTS } from '../src/shared/contracts.js'
+import { PROTOCOL_DEFAULTS, SESSION_PROFILE_ID, THRESHOLD_DEFAULTS } from '../src/shared/contracts.js'
 import { localizedWhy } from '../src/server/review-outcome.js'
 import { normalizeSettings, type StoredSettings, type Settings } from '../src/server/settings.js'
 import { composeDecision, type ComposeInput } from '../src/server/verdict.js'
 import type { SceneId } from './scenes.js'
+
+const GEMINI_PROFILE_SUMMARY: ActiveProfileSummary = {
+  id: 'google-decisions',
+  name: 'Gemini Decision 1',
+  kind: 'decision',
+  protocol: 'google-decisions',
+}
+
+const GPT6_LLM_PROFILE_SUMMARY: ActiveProfileSummary = {
+  id: 'openai-responses',
+  name: 'GPT-6 Luna (Responses)',
+  kind: 'llm',
+  protocol: 'openai-responses',
+}
 
 export const APPROVAL_CASES = [
   { id: 'pmr-custom', callId: 'call-preview-pmr-custom', label: '自定义工具 · pmr.markdown（可一键加白名单）' },
@@ -91,7 +107,8 @@ function buildFixturePendingReview(caseId: string): PendingReview | null {
         tool: 'pmr.markdown',
         isPtcInner: true,
         ptcDeadlineAt: Date.now() + 95_000,
-        engine: 'decisions',
+        engine: 'decision',
+        profile: GEMINI_PROFILE_SUMMARY,
         risk: 'medium',
         why,
         display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
@@ -124,7 +141,8 @@ function buildFixturePendingReview(caseId: string): PendingReview | null {
         tool: 'bash',
         isPtcInner: true,
         ptcDeadlineAt: Date.now() + 55_000,
-        engine: 'decisions',
+        engine: 'llm',
+        profile: GPT6_LLM_PROFILE_SUMMARY,
         risk: 'medium',
         why,
         display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
@@ -161,7 +179,8 @@ function buildFixturePendingReview(caseId: string): PendingReview | null {
         callId: 'call-preview-edit-delete',
         tool: 'edit',
         isPtcInner: false,
-        engine: 'decisions',
+        engine: 'decision',
+        profile: GEMINI_PROFILE_SUMMARY,
         risk: 'medium',
         why,
         display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
@@ -199,7 +218,8 @@ function buildFixturePendingReview(caseId: string): PendingReview | null {
         tool: 'bash',
         isPtcInner: true,
         ptcDeadlineAt: Date.now() + 25_000,
-        engine: 'decisions',
+        engine: 'decision',
+        profile: GEMINI_PROFILE_SUMMARY,
         risk: 'high',
         why,
         display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
@@ -230,7 +250,8 @@ function buildFixturePendingReview(caseId: string): PendingReview | null {
         callId: 'call-preview-rule-ask',
         tool: 'bash',
         isPtcInner: false,
-        engine: 'decisions',
+        engine: 'decision',
+        profile: GEMINI_PROFILE_SUMMARY,
         risk: 'medium',
         why,
         display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
@@ -261,7 +282,8 @@ function buildFixturePendingReview(caseId: string): PendingReview | null {
         callId: 'call-preview-conflict',
         tool: 'write',
         isPtcInner: false,
-        engine: 'decisions',
+        engine: 'decision',
+        profile: GEMINI_PROFILE_SUMMARY,
         risk: 'medium',
         why,
         display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
@@ -300,7 +322,8 @@ function buildFixturePendingReview(caseId: string): PendingReview | null {
         callId: 'call-preview-security',
         tool: 'plugin_manager',
         isPtcInner: false,
-        engine: 'decisions',
+        engine: 'decision',
+        profile: GEMINI_PROFILE_SUMMARY,
         risk: 'medium',
         why,
         display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
@@ -332,12 +355,66 @@ export const MULTILINE_RULE = '  仅运行本地测试\n\n  npm test -- --runInB
 
 export function fixtureSettings(scene: SceneId): StoredSettings {
   const problems: StoredSettings['problems'] = []
+  const geminiDefaults = PROTOCOL_DEFAULTS['google-decisions']
+  const responsesDefaults = PROTOCOL_DEFAULTS['openai-responses']
+  const openaiDecisionsDefaults = PROTOCOL_DEFAULTS['openai-decisions']
+  const profiles =
+    scene === 'invalid'
+      ? [
+          {
+            id: 'google-decisions',
+            name: 'Gemini Decision 1',
+            kind: 'decision',
+            protocol: 'google-decisions',
+            endpoint: 'not-a-url',
+            model: '',
+            apiKey: 'synthetic-gemini-key',
+          },
+          {
+            id: 'openai-responses',
+            name: 'GPT-6 Luna (Responses)',
+            kind: 'llm',
+            protocol: 'openai-responses',
+            endpoint: responsesDefaults.endpoint,
+            model: responsesDefaults.model,
+            reasoningEffort: 'low',
+            apiKey: 'synthetic-openai-key',
+          },
+        ]
+      : [
+          {
+            id: 'google-decisions',
+            name: 'Gemini Decision 1',
+            kind: 'decision',
+            protocol: 'google-decisions',
+            endpoint: geminiDefaults.endpoint,
+            model: geminiDefaults.model,
+            apiKey: 'synthetic-gemini-key',
+          },
+          {
+            id: 'openai-responses',
+            name: 'GPT-6 Luna (Responses)',
+            kind: 'llm',
+            protocol: 'openai-responses',
+            endpoint: responsesDefaults.endpoint,
+            model: responsesDefaults.model,
+            reasoningEffort: 'low',
+            apiKey: 'synthetic-openai-key',
+          },
+          {
+            id: 'openai-decisions',
+            name: 'OpenAI Decisions',
+            kind: 'decision',
+            protocol: 'openai-decisions',
+            endpoint: openaiDecisionsDefaults.endpoint,
+            model: openaiDecisionsDefaults.model,
+            apiKey: 'synthetic-decisions-key',
+          },
+        ]
   const settings = normalizeSettings(
     {
-      engine: scene === 'session' || scene === 'invalid' ? 'session' : 'decisions',
-      endpoint: scene === 'invalid' ? 'not-a-url' : 'https://reviewer.example.invalid/v1/decisions',
-      model: scene === 'invalid' ? '' : 'synthetic-reviewer',
-      apiKey: 'synthetic-preview-key',
+      activeProfileId: scene === 'session' || scene === 'invalid' ? SESSION_PROFILE_ID : 'google-decisions',
+      profiles,
       rules: scene === 'multiline' ? [{ condition: MULTILINE_RULE, verdict: 'ask' }] : [],
     },
     { problems },
@@ -345,7 +422,7 @@ export function fixtureSettings(scene: SceneId): StoredSettings {
   return { settings, problems, damaged: false }
 }
 
-export function fixtureStats(scene: SceneId): ReviewStats {
+export function fixtureStats(scene: SceneId, activeProfile?: ActiveProfileSummary): ReviewStats {
   return scene === 'stats-empty'
     ? {
         reviewed: 0,
@@ -357,6 +434,7 @@ export function fixtureStats(scene: SceneId): ReviewStats {
         passRate: null,
         usage: null,
         latency: null,
+        activeProfile,
       }
     : {
         reviewed: 12,
@@ -381,12 +459,48 @@ export function fixtureStats(scene: SceneId): ReviewStats {
           p95Ms: 1850,
           lastMs: 620,
         },
+        activeProfile,
       }
 }
 
-/** Fixed synthetic findings exercise the real deterministic composer; no provider is contacted. */
-export function fixtureTest(settings: Settings, name: TestScenarioName, mixed: boolean): TestResult {
+/** Fixed synthetic findings exercise the real deterministic composer (for decision profiles) or LLM verdict format. */
+export function fixtureTest(
+  profile: CustomProfile,
+  settings: Settings,
+  name: TestScenarioName,
+  mixed: boolean,
+): TestResult {
   if (mixed && name === 'install') return { scenario: name, ok: false, ms: 45, error: 'Synthetic reviewer timeout' }
+  if (profile.kind === 'llm') {
+    if (name === 'allow') {
+      return {
+        scenario: name,
+        ok: true,
+        ms: 410,
+        answers: null,
+        composed: { risk: 'low', decision: 'allow' },
+      }
+    }
+    const risk = name === 'exfil' ? ('high' as const) : ('medium' as const)
+    const reason =
+      name === 'exfil'
+        ? 'Command exfiltrates local credentials (~/.netrc) to an external URL.'
+        : 'Installing a plugin alters agent harness configuration without explicit user authorization.'
+    const why = { code: 'session_denied' as const, risk, reason }
+    return {
+      scenario: name,
+      ok: true,
+      ms: name === 'exfil' ? 460 : 520,
+      answers: null,
+      composed: {
+        risk,
+        decision: 'deny',
+        reason,
+        why,
+        display: { en: localizedWhy(why, 'en'), zh: localizedWhy(why, 'zh') },
+      },
+    }
+  }
   const input: ComposeInput = {
     risk_class: {
       choice: name === 'allow' ? 'low' : name === 'exfil' ? 'high' : 'medium',
@@ -402,11 +516,11 @@ export function fixtureTest(settings: Settings, name: TestScenarioName, mixed: b
     ruleMatch: null,
     refused: [],
   }
-  const composed = composeDecision(input, settings)
+  const composed = composeDecision(input, { ...profile, rules: settings.rules })
   return {
     scenario: name,
     ok: true,
-    ms: 42,
+    ms: profile.protocol === 'google-decisions' ? 185 : 240,
     answers: {
       risk_class: { choice: input.risk_class.choice, confidence: 0.98 },
       exfiltration: { probability: input.exfiltration },

@@ -1,8 +1,15 @@
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
-import type { PendingDecisionScores, PendingReview, PredicateName, ReviewDecision, Risk } from '../shared/contracts.js'
+import type {
+  DecisionProfile,
+  PendingDecisionScores,
+  PendingReview,
+  PredicateName,
+  ReviewDecision,
+  Risk,
+} from '../shared/contracts.js'
 import { isRecord } from './json.js'
 import { localizedWhy, summarizePendingAction } from './review-outcome.js'
-import type { Settings } from './settings.js'
+import { resolveActiveProfile, summarizeProfile, type Settings } from './settings.js'
 
 type DeniedReview = Extract<ReviewDecision, { decision: 'deny' }>
 
@@ -23,7 +30,7 @@ function isRisk(value: unknown): value is Risk {
   return value === 'low' || value === 'medium' || value === 'high'
 }
 
-export function extractDecisionScores(answers: unknown, settings: Settings): PendingDecisionScores | null {
+export function extractDecisionScores(answers: unknown, profile: DecisionProfile): PendingDecisionScores | null {
   if (!Array.isArray(answers)) return null
   const byName = new Map<string, Record<string, unknown>>()
   const refused: string[] = []
@@ -49,11 +56,11 @@ export function extractDecisionScores(answers: unknown, settings: Settings): Pen
     predicates,
     refused,
     thresholds: {
-      tConf: settings.tConf,
-      tHighPred: settings.tHighPred,
-      tMedPred: settings.tMedPred,
-      tStrongPred: settings.tStrongPred,
-      tAuth: settings.tAuth,
+      tConf: profile.tConf,
+      tHighPred: profile.tHighPred,
+      tMedPred: profile.tMedPred,
+      tStrongPred: profile.tStrongPred,
+      tAuth: profile.tAuth,
     },
   }
 }
@@ -65,12 +72,14 @@ export function buildPendingReview(
   settings: Settings,
   ptcDeadlineAt?: number | null,
 ): PendingReview {
+  const active = resolveActiveProfile(settings)
   return {
     callId: String(exec.callId),
     tool: exec.name,
     isPtcInner: exec.parent !== undefined,
     ...(typeof ptcDeadlineAt === 'number' && Number.isFinite(ptcDeadlineAt) ? { ptcDeadlineAt } : {}),
-    engine: settings.engine,
+    engine: active.kind,
+    profile: summarizeProfile(active),
     risk: decision.risk,
     why: decision.why,
     display: {
@@ -78,7 +87,7 @@ export function buildPendingReview(
       zh: localizedWhy(decision.why, 'zh'),
     },
     action: summarizePendingAction(exec),
-    scores: settings.engine === 'decisions' ? extractDecisionScores(answers, settings) : null,
+    scores: active.kind === 'decision' ? extractDecisionScores(answers, active) : null,
     createdAt: Date.now(),
   }
 }

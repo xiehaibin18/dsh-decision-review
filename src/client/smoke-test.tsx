@@ -66,7 +66,7 @@ function SmokeResults({ t, resolveText, results }: SmokeResultsProps) {
 }
 
 interface SmokeTestProps extends Omit<SmokeResultsProps, 'results'> {
-  isDecisions: boolean
+  target: { name: string; protocolLabel: string } | null
   dirty: boolean
   saving: boolean
   running: boolean
@@ -74,13 +74,19 @@ interface SmokeTestProps extends Omit<SmokeResultsProps, 'results'> {
   results: TestResult[] | null
 }
 
-export function SmokeTest({ t, resolveText, isDecisions, dirty, saving, running, onRun, results }: SmokeTestProps) {
-  const disabled = running || saving || !isDecisions || dirty
+export function SmokeTest({ t, resolveText, target, dirty, saving, running, onRun, results }: SmokeTestProps) {
+  const canRun = target !== null
+  const disabled = running || saving || !canRun || dirty
   return (
     <section className="decision-review-card decision-review-smoke">
       <div className="decision-review-section-header">
         <h2 className="decision-review-section-title">{t('test.title')}</h2>
         <p className="decision-review-field-description">{t('test.desc')}</p>
+        {target && (
+          <p className="decision-review-smoke-target">
+            {t('test.target', { name: target.name, protocol: target.protocolLabel })}
+          </p>
+        )}
       </div>
       <div className="decision-review-smoke-actions">
         <Button variant="outline" onClick={onRun} disabled={disabled}>
@@ -99,13 +105,13 @@ export function SmokeTest({ t, resolveText, isDecisions, dirty, saving, running,
           </svg>
           {running ? t('test.running') : t('test.run', { count: TEST_SCENARIO_NAMES.length })}
         </Button>
-        {!isDecisions ? (
+        {!canRun ? (
           <span className="decision-review-field-description">{t('test.sessions')}</span>
         ) : dirty ? (
           <span className="decision-review-field-description">{t('test.unsaved')}</span>
         ) : null}
       </div>
-      {isDecisions && results?.length ? <SmokeResults t={t} resolveText={resolveText} results={results} /> : null}
+      {canRun && results?.length ? <SmokeResults t={t} resolveText={resolveText} results={results} /> : null}
     </section>
   )
 }

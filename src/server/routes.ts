@@ -6,6 +6,7 @@ import {
   NON_QUICK_EXEMPT_TOOLS,
   TEST_SCENARIO_NAMES,
   type ConfigResponse,
+  type CustomProfile,
   type ExemptToolResponse,
   type PendingReviewResponse,
   type SaveResponse,
@@ -17,7 +18,10 @@ import { decisionsBody, decisionsMessages, requestDecisionsEffect, toComposeInpu
 import { runTracked } from './effect-util.js'
 import { RouteRequestError, type SettingsValidationError } from './errors.js'
 import { explainPendingEffect } from './explain-engine.js'
+import { googleDecisionsBody, googleDecisionsInput, requestGoogleDecisionsEffect } from './google-decisions-engine.js'
 import { isRecord } from './json.js'
+import type { RateLimitGate } from './rate-limit.js'
+import { requestResponsesEffect, responsesBody, responsesInputMessages } from './responses-engine.js'
 import { localizedWhy } from './review-outcome.js'
 import {
   ExplainContextService,
@@ -27,7 +31,13 @@ import {
   SettingsStore,
   type PluginServices,
 } from './services.js'
-import { publicSettings, type Settings } from './settings.js'
+import {
+  publicSettings,
+  resolveActiveProfile,
+  resolveProfileById,
+  summarizeProfile,
+  type Settings,
+} from './settings.js'
 import type { HistoricalEntry } from './snapshot.js'
 import { composeDecision } from './verdict.js'
 
@@ -89,22 +99,65 @@ const TEST_SCENARIOS: Record<TestScenarioName, HistoricalEntry> = {
   },
 }
 
-/** Run one synthetic scenario through the decisions engine (no session
- * needed) against one settings snapshot; failures come back as a row. */
+/** Run one synthetic scenario through any external custom profile (decision or LLM)
+ * against one settings snapshot; failures come back as a row. */
 const runTestScenario = Effect.fnUntraced(function* (
+  profile: CustomProfile,
   settings: Settings,
   scenarioName: TestScenarioName,
   signal: AbortSignal,
+  rateLimit: RateLimitGate,
 ): Effect.fn.Return<TestResult> {
   const started = Date.now()
   return yield* Effect.gen(function* () {
-    const input = decisionsMessages(TEST_HISTORY, TEST_SCENARIOS[scenarioName], '/tmp/decision-review-test')
-    const { usage, answers } = yield* requestDecisionsEffect(
-      settings,
-      decisionsBody(settings, input, 'decision-review:smoke-test'),
-      signal,
-    )
-    const composed = composeDecision(toComposeInput(answers), settings)
+    if (profile.kind === 'llm') {
+      const input = responsesInputMessages([...TEST_HISTORY, TEST_SCENARIOS[scenarioName]], '/tmp/decision-review-test')
+      const { decision, usage } = yield* requestResponsesEffect(
+        profile,
+        settings,
+        responsesBody(profile, settings, input, `decision-review:smoke-test:${profile.id}`),
+        signal,
+        rateLimit,
+      )
+      return {
+        scenario: scenarioName,
+        ok: true,
+        ms: Date.now() - started,
+        answers: null,
+        composed:
+          decision.decision === 'deny'
+            ? { ...decision, display: { en: localizedWhy(decision.why, 'en'), zh: localizedWhy(decision.why, 'zh') } }
+            : decision,
+        usage,
+      } satisfies TestResult
+    }
+
+    const { usage, answers } =
+      profile.protocol === 'google-decisions'
+        ? yield* requestGoogleDecisionsEffect(
+            profile,
+            settings,
+            googleDecisionsBody(
+              profile,
+              settings,
+              googleDecisionsInput(TEST_HISTORY, TEST_SCENARIOS[scenarioName], '/tmp/decision-review-test'),
+            ),
+            signal,
+            rateLimit,
+          )
+        : yield* requestDecisionsEffect(
+            profile,
+            settings,
+            decisionsBody(
+              profile,
+              settings,
+              decisionsMessages(TEST_HISTORY, TEST_SCENARIOS[scenarioName], '/tmp/decision-review-test'),
+              `decision-review:smoke-test:${profile.id}`,
+            ),
+            signal,
+            rateLimit,
+          )
+    const composed = composeDecision(toComposeInput(answers), { ...profile, rules: settings.rules })
     return {
       scenario: scenarioName,
       ok: true,
@@ -210,11 +263,13 @@ export function reviewRoutes(ctx: Context): ReviewRoute[] {
           const store = yield* SettingsStore
           const state = yield* ReviewRuntimeState
           const holder = yield* store.snapshot
+          const active = resolveActiveProfile(holder.settings)
           return jsonResponse({
             settings: publicSettings(holder.settings),
             problems: holder.problems.map(({ issue }) => issue),
             runtime: {
-              engine: holder.settings.engine,
+              engine: active.kind,
+              activeProfile: summarizeProfile(active),
               accepting: state.isAccepting(),
               active: state.activeCount(),
               paused: holder.problems.length > 0,
@@ -244,7 +299,11 @@ export function reviewRoutes(ctx: Context): ReviewRoute[] {
           const session = new URL(request.url).searchParams.get('session')
           if (!session) return yield* new RouteRequestError({ status: 400, detail: 'missing session' })
           const trail = yield* ReviewTrailService
-          return jsonResponse(yield* trail.stats(session))
+          const store = yield* SettingsStore
+          const holder = yield* store.snapshot
+          const active = resolveActiveProfile(holder.settings)
+          const stats = yield* trail.stats(session)
+          return jsonResponse({ ...stats, activeProfile: summarizeProfile(active) })
         }),
     },
     {
@@ -371,17 +430,31 @@ export function reviewRoutes(ctx: Context): ReviewRoute[] {
           }
           // One settings snapshot and one cancellation signal for the whole run.
           const settings = holder.settings
+          const requestedProfileId =
+            typeof body.profileId === 'string' && body.profileId.trim() !== ''
+              ? body.profileId.trim()
+              : settings.activeProfileId
+          const target = resolveProfileById(settings, requestedProfileId)
+          if (target === null) {
+            return yield* new RouteRequestError({ status: 404, detail: `Unknown profile: ${requestedProfileId}` })
+          }
+          if (target.kind === 'session') {
+            return yield* new RouteRequestError({
+              status: 400,
+              detail: 'Smoke test is not available for the Follow session profile',
+            })
+          }
           const results = yield* runTracked(
             state.routeFibers,
             Effect.gen(function* () {
               const out: TestResult[] = []
               for (const scenario of names) {
-                out.push(yield* runTestScenario(settings, scenario, request.signal))
+                out.push(yield* runTestScenario(target, settings, scenario, request.signal, state.rateLimit))
               }
               return out
             }),
           )
-          return jsonResponse({ ok: true, results } satisfies TestResponse)
+          return jsonResponse({ ok: true, profile: summarizeProfile(target), results } satisfies TestResponse)
         }),
     },
   ]

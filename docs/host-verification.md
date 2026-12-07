@@ -4,7 +4,7 @@ Run the optional check with Python 3 and an installed DSH CLI. Pass either the g
 
 ```sh
 python3 scripts/verify-host.py dist
-python3 scripts/verify-host.py --dsh /usr/local/bin/dsh /path/to/local-decision-review-0.7.0.tgz
+python3 scripts/verify-host.py --dsh /usr/local/bin/dsh /path/to/local-decision-review-0.8.0.tgz
 ```
 
 The verifier installs the bundle offline with install scripts disabled. For a directory it copies `dist/` out of the checkout before passing `./dist` to DSH, so the install cannot rely on the source package or its dependencies. It starts an ephemeral Web profile on loopback, exchanges the temporary launch token for a session cookie, and checks the authenticated settings read and save. It also checks that an unauthenticated settings request gets HTTP 401, that the advertised Client resource serves a ModuleLoader factory, and that the Host's plugin inventory resolves the active bundle and row with English and Chinese text and an SVG icon.
@@ -15,7 +15,7 @@ The installed-host check covers installation, activation, authenticated HTTP rou
 
 ## Release reference
 
-Starting with `0.2.0`, the package declares support for DSH `>=0.2.3-alpha.3` (`engines.node`: `^24.22.3 || >=26.13.1`) and drops compatibility with `0.2.2-rc.*` and older prereleases. Current `0.7.0` builds against the `dsh-v0.2.3-alpha.4` TypeScript declarations (including Cordis `4.2.0-alpha.3` and React 19) while keeping `engines.dsh: ">=0.2.3-alpha.3"`. [Official 0.2.3-alpha.3 release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.3)
+Starting with `0.2.0`, the package declares support for DSH `>=0.2.3-alpha.3` (`engines.node`: `^24.22.3 || >=26.13.1`) and drops compatibility with `0.2.2-rc.*` and older prereleases. Current `0.8.0` builds against the `dsh-v0.2.3-alpha.4` TypeScript declarations (including Cordis `4.2.0-alpha.3` and React 19) while keeping `engines.dsh: ">=0.2.3-alpha.3"`. [Official 0.2.3-alpha.3 release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.3)
 
 Historical `0.1.x` verification records (before dropping `0.2.2-rc.*` compatibility): the previous tarball layout was verified on the installed `rc.1` host at build commit `c59d10a`, and the standalone directory and matching tarball were verified on `rc.2` at build commit `a6b1b85`. [Official rc.1 release](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.2-rc.1)
 

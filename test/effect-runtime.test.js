@@ -44,7 +44,28 @@ describe('Effect server runtime lifecycle', () => {
 
   const call = (route, request) => host.routes.get(`/api/decision-review/${route}`).fetch(request)
 
+  const seedDecisionsProfile = () => {
+    fs.writeFileSync(
+      path.join(profileDir, 'decision-review.settings.json'),
+      JSON.stringify({
+        activeProfileId: 'openai-decisions',
+        profiles: [
+          {
+            id: 'openai-decisions',
+            name: 'OpenAI Decisions',
+            kind: 'decision',
+            protocol: 'openai-decisions',
+            endpoint: 'https://api.openai.com/v1/decisions',
+            apiKey: 'fixture-key',
+            model: 'gpt-6-luna',
+          },
+        ],
+      }),
+    )
+  }
+
   test('tracks live active review count through FiberSet in /config', async () => {
+    seedDecisionsProfile()
     mount()
     const started = Promise.withResolvers()
     const release = Promise.withResolvers()
@@ -72,6 +93,7 @@ describe('Effect server runtime lifecycle', () => {
   })
 
   test('interrupts and drains an in-flight /test smoke run on plugin disposal', async () => {
+    seedDecisionsProfile()
     mount()
     const started = Promise.withResolvers()
     const aborted = Promise.withResolvers()
@@ -130,6 +152,7 @@ describe('Effect server runtime lifecycle', () => {
   })
 
   test('bypasses review for expanded read-only and session-local UI tools while keeping mutating and outbound tools reviewed', async () => {
+    seedDecisionsProfile()
     mount()
     const fetchDecisions = spyOn(globalThis, 'fetch').mockImplementation(
       async () =>

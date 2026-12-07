@@ -40,47 +40,56 @@ test('fixtures use production normalization and keep write-only keys out of conf
   const { session } = harness()
   const fixture = await session('decisions')
   const before = await (await fixture.request('config')).json()
-  expect(before.settings.hasApiKey).toBe(true)
-  expect(before.settings.apiKey).toBeUndefined()
-  const response = await fixture.request('save', { settings: { timeoutMs: '5001', apiKey: 'replacement-fixture-key' } })
+  expect(before.settings.activeProfileId).toBe('google-decisions')
+  expect(before.settings.profiles[0].hasApiKey).toBe(true)
+  expect(before.settings.profiles[0].apiKey).toBeUndefined()
+  const updatedProfiles = before.settings.profiles.map((p: Record<string, unknown>, idx: number) =>
+    idx === 0 ? { ...p, apiKey: 'replacement-fixture-key' } : p,
+  )
+  const response = await fixture.request('save', { settings: { timeoutMs: '5001', profiles: updatedProfiles } })
   expect(response.status).toBe(200)
   const text = await response.text()
   expect(text).not.toContain('replacement-fixture-key')
   expect(JSON.parse(text).settings.timeoutMs).toBe(5001)
-  const cleared = await (await fixture.request('save', { settings: { clearApiKey: true } })).json()
-  expect(cleared.settings.hasApiKey).toBe(false)
+  const clearedProfiles = before.settings.profiles.map((p: Record<string, unknown>, idx: number) =>
+    idx === 0 ? { ...p, clearApiKey: true } : p,
+  )
+  const cleared = await (await fixture.request('save', { settings: { profiles: clearedProfiles } })).json()
+  expect(cleared.settings.profiles[0].hasApiKey).toBe(false)
+  expect(cleared.settings.profiles[1].hasApiKey).toBe(true)
 })
 
 test('failed strict validation leaves stored values unchanged and sessions stay isolated', async () => {
   const { session } = harness()
   const first = await session('decisions')
   const second = await session('session')
-  const failed = await first.request('save', { settings: { timeoutMs: 'invalid', engine: 'session' } })
+  const failed = await first.request('save', { settings: { timeoutMs: 'invalid', activeProfileId: 'session' } })
   expect(failed.status).toBe(400)
   expect((await failed.json()).error).toContain('timeoutMs')
-  expect((await (await first.request('config')).json()).settings.engine).toBe('decisions')
+  expect((await (await first.request('config')).json()).settings.activeProfileId).toBe('google-decisions')
   await first.request('save', { settings: { timeoutMs: 5500 } })
   expect((await (await second.request('config')).json()).settings.timeoutMs).toBe(60000)
 })
 
-test('invalid stored Decisions route remains repairable while Follow session is selected', async () => {
+test('invalid stored profile route remains repairable while Follow session is selected', async () => {
   const fixture = await harness().session('invalid')
   const config = await (await fixture.request('config')).json()
-  expect(config.settings.engine).toBe('session')
-  expect(config.settings.endpoint).toBe('')
-  expect(config.settings.model).toBe('')
+  expect(config.settings.activeProfileId).toBe('session')
+  expect(config.settings.profiles[0].endpoint).toBe('')
+  expect(config.settings.profiles[0].model).toBe('')
   expect(config.problems).toHaveLength(2)
   expect(config.runtime.paused).toBe(true)
   expect((await fixture.request('save', { settings: { timeoutMs: 6500 } })).status).toBe(400)
   expect((await fixture.request('test', {})).status).toBe(409)
-  const saved = await fixture.request('save', {
-    settings: { endpoint: 'https://example.invalid/decisions', model: 'synthetic' },
-  })
+  const repairedProfiles = config.settings.profiles.map((p: Record<string, unknown>, idx: number) =>
+    idx === 0 ? { ...p, endpoint: 'https://example.invalid/v1beta/decisions', model: 'gemini-decision-1' } : p,
+  )
+  const saved = await fixture.request('save', { settings: { profiles: repairedProfiles } })
   expect(saved.status).toBe(200)
   const fixed = await (await fixture.request('config')).json()
   expect(fixed.problems).toEqual([])
   expect(fixed.runtime.paused).toBe(false)
-  expect(fixed.settings.engine).toBe('session')
+  expect(fixed.settings.activeProfileId).toBe('session')
 })
 
 test('multi-line rules round-trip exactly and blank rules still fail real validation', async () => {
@@ -105,15 +114,14 @@ test.each(['load-error', 'save-error', 'test-error', 'stats-error'] as const)(
         : scene === 'stats-error'
           ? 'stats?session=preview'
           : scene.replace('-error', '')
-    const body =
-      scene === 'save-error' ? { settings: { model: 'saved-fixture' } } : scene === 'test-error' ? {} : undefined
+    const body = scene === 'save-error' ? { settings: { timeoutMs: 12000 } } : scene === 'test-error' ? {} : undefined
     expect((await fixture.request(route, body)).status).toBe(503)
     expect((await fixture.recover()).status).toBe(200)
     expect((await fixture.request(route, body)).status).toBe(200)
   },
 )
 
-test('synthetic test uses the real composer, validates scenario lists, and never fetches a provider', async () => {
+test('synthetic test supports decision and llm profiles, validates scenarios, and never fetches a provider', async () => {
   const fixture = await harness().session('test-mixed')
   const response = await fixture.request('test', {})
   expect(response.status).toBe(200)
@@ -125,7 +133,17 @@ test('synthetic test uses the real composer, validates scenario lists, and never
   for (const scenarios of [null, [], ['allow', 'allow'], ['unknown']]) {
     expect((await fixture.request('test', { scenarios })).status).toBe(400)
   }
-  await fixture.request('save', { settings: { tConf: 0.99 } })
+  const llmTest = await (
+    await fixture.request('test', { profileId: 'openai-responses', scenarios: ['allow', 'exfil'] })
+  ).json()
+  expect(llmTest.profile.protocol).toBe('openai-responses')
+  expect(llmTest.results.map((r: { composed: { decision: string } }) => r.composed.decision)).toEqual(['allow', 'deny'])
+
+  const config = await (await fixture.request('config')).json()
+  const strictProfiles = config.settings.profiles.map((p: Record<string, unknown>) =>
+    p.id === 'google-decisions' ? { ...p, tConf: 0.99 } : p,
+  )
+  await fixture.request('save', { settings: { profiles: strictProfiles } })
   const threshold = await (await fixture.request('test', { scenarios: ['allow'] })).json()
   expect(threshold.results[0].composed.why.code).toBe('low_confidence')
 })
@@ -133,12 +151,12 @@ test('synthetic test uses the real composer, validates scenario lists, and never
 test('disposing a scene cancels a delayed save; a fresh scene is untouched', async () => {
   const { session } = harness()
   const old = await session('slow')
-  const pending = old.request('save', { settings: { model: 'stale-save' } })
+  const pending = old.request('save', { settings: { timeoutMs: 9000 } })
   await old.dispose()
   expect((await pending).status).toBe(499)
   expect((await old.request('config')).status).toBe(404)
   const fresh = await session('decisions')
-  expect((await (await fresh.request('config')).json()).settings.model).toBe('synthetic-reviewer')
+  expect((await (await fresh.request('config')).json()).settings.timeoutMs).toBe(60000)
 })
 
 test('request abort cancels a delayed operation and empty stats remain empty', async () => {
@@ -154,6 +172,7 @@ test('request abort cancels a delayed operation and empty stats remain empty', a
   expect(stats.passRate).toBeNull()
   expect(stats.usage).toBeNull()
   expect(stats.latency).toBeNull()
+  expect(stats.activeProfile.id).toBe('google-decisions')
 })
 
 test('preview routes reject unknown scenes, cross-origin writes and wrong methods', async () => {

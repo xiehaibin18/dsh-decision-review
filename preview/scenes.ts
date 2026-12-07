@@ -1,6 +1,14 @@
 export const SCENES = [
-  { id: 'decisions', label: '正常 · Decisions', description: '配置、保存、统计和合成测试均成功。' },
-  { id: 'session', label: '正常 · 跟随会话', description: '会话引擎使用相同配置界面，冒烟测试按真实业务规则禁用。' },
+  {
+    id: 'decisions',
+    label: '正常 · 多 Profile（Gemini + GPT-6 Luna）',
+    description: '预置内置跟随主会话、Gemini Decision 1、GPT-6 Luna（Responses）与 OpenAI Decisions。',
+  },
+  {
+    id: 'session',
+    label: '正常 · 跟随主会话',
+    description: '当前生效为内置跟随主会话，可切换查看或测试其他 Profile。',
+  },
   {
     id: 'slow',
     label: '慢响应 · 加载与保存中',
@@ -11,7 +19,7 @@ export const SCENES = [
   {
     id: 'invalid',
     label: '无效配置 · 修复',
-    description: '跟随会话下保留损坏的 Decisions 地址和模型，真实校验要求修复后才能保存。',
+    description: '存在损坏的 Profile 地址与模型，列表中标红提示并要求修复后保存。',
   },
   {
     id: 'multiline',
@@ -21,7 +29,11 @@ export const SCENES = [
   { id: 'test-error', label: '测试接口失败', description: '测试请求返回 HTTP 503，可恢复接口后重试。' },
   { id: 'test-mixed', label: '测试结果含失败', description: '合成结果包括放行、拒绝和单个场景失败。' },
   { id: 'stats-error', label: '统计接口失败', description: '统计请求返回 HTTP 503；恢复后下次轮询显示统计。' },
-  { id: 'stats-empty', label: '暂无统计', description: '评审次数为零，真实统计组件保持隐藏。' },
+  {
+    id: 'stats-empty',
+    label: '暂无统计',
+    description: '评审次数为零时仍显示底部状态栏，点开后展示初始计数与当前评审 Profile。',
+  },
 ] as const
 
 export type SceneId = (typeof SCENES)[number]['id']

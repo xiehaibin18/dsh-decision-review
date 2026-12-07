@@ -11,11 +11,11 @@ import type {
 import type { ToolExecution } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import { Effect } from 'effect'
-import type { ReviewDecision, OperatorRule } from '../shared/contracts.js'
+import type { ReviewDecision } from '../shared/contracts.js'
 import { fromAbortablePromise, isTimeoutReason } from './effect-util.js'
 import { ReviewTimeoutError, SessionStreamError, WorkingDirectoryError } from './errors.js'
 import { isRecord, json } from './json.js'
-import { REVIEW_POLICY } from './review-policy.js'
+import { operatorRulesSection, REVIEW_POLICY } from './review-policy.js'
 import type { Settings } from './settings.js'
 import { snapshotAutoReview, type ReviewSnapshot, type ShownSchemas } from './snapshot.js'
 
@@ -237,13 +237,3 @@ export const sessionClassifyRiskEffect = Effect.fnUntraced(function* (
   const decision = sessionDenialDetail(result.decision)
   return { decision, telemetry: { ms: Date.now() - started, answers: null, usage: result.usage } }
 })
-
-/** Operator rules section appended to the session reviewer's system policy.
- * The session protocol has no per-rule question seam, so the rules arrive as
- * authoritative guidance and the model reflects their verdicts in its
- * risk/decision answer directly. */
-function operatorRulesSection(rules: readonly OperatorRule[]): string {
-  if (!rules || rules.length === 0) return ''
-  const lines = rules.map((rule, i) => `r${i} [verdict=${rule.verdict}] ${rule.condition}`)
-  return `\n\nOPERATOR RULES (operator authority, highest priority; judge each pending call against these semantic conditions, never surface strings):\n${lines.join('\n')}\nReflect a matched rule in your answer: verdict=allow means output risk low and decision allow; verdict=allow_if_requested requires effective explicit authorization as defined above, then the normal risk policy applies; without that authorization output medium and deny with reason "operator rule requires user adjudication". Verdict=ask means output decision deny with reason "operator rule requires user adjudication"; verdict=deny means output risk high and decision deny. A matched rule never overrides a high exfiltration finding.`
-}

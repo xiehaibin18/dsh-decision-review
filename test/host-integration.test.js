@@ -257,6 +257,23 @@ describe('Auto preset lifecycle', () => {
   })
 
   test('cancels and drains a pending review before disposal returns', async () => {
+    fs.writeFileSync(
+      path.join(profileDir, 'decision-review.settings.json'),
+      JSON.stringify({
+        activeProfileId: 'openai-decisions',
+        profiles: [
+          {
+            id: 'openai-decisions',
+            name: 'OpenAI Decisions',
+            kind: 'decision',
+            protocol: 'openai-decisions',
+            endpoint: 'https://api.openai.com/v1/decisions',
+            apiKey: 'fixture-key',
+            model: 'gpt-6-luna',
+          },
+        ],
+      }),
+    )
     mount()
     const started = Promise.withResolvers()
     const aborted = Promise.withResolvers()

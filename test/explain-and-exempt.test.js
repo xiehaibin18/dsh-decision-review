@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { apply } from '../dist/index.js'
@@ -51,14 +51,32 @@ describe('POST /api/decision-review/exempt-tool and /explain', () => {
   let profileDir
   let host
 
-  beforeEach(() => {
+  beforeEach(async () => {
     profileDir = makeProfileDir()
+    await writeFile(
+      join(profileDir, 'decision-review.settings.json'),
+      JSON.stringify({
+        activeProfileId: 'openai-decisions',
+        profiles: [
+          {
+            id: 'openai-decisions',
+            name: 'OpenAI Decisions',
+            kind: 'decision',
+            protocol: 'openai-decisions',
+            endpoint: 'https://api.openai.com/v1/decisions',
+            apiKey: 'fixture-key',
+            model: 'gpt-6-luna',
+          },
+        ],
+      }),
+    )
   })
 
   afterEach(async () => {
     try {
       await host?.dispose()
     } finally {
+      mock.restore()
       host = undefined
       if (profileDir) removeDir(profileDir)
     }
@@ -448,6 +466,137 @@ describe('POST /api/decision-review/exempt-tool and /explain', () => {
     } finally {
       afterGate.resolve('rejected')
       await afterApproval
+    }
+  })
+
+  test('pauses PTC execution deadline during review and approval waits and omits ptcDeadlineAt when host supports pausing', async () => {
+    const baseSession = makeRichSession('s-ptc-pause', { toolName: 'run_code', args: { code: 'tools.bash({})' } })
+    const events = [
+      ...baseSession.snapshotEvents(),
+      {
+        seq: 4,
+        type: 'tool/ptc-dispatch-start',
+        data: {
+          parentCallId: 'call-root',
+          rootCallId: 'call-root',
+          subCallId: 'call-ptc-paused',
+          name: 'bash',
+          arguments: { command: 'uptime' },
+        },
+      },
+    ]
+    const session = { ...baseSession, snapshotEvents: () => events }
+    const agent = { session }
+    const pauseEvents = []
+    const activeLeases = new Set()
+
+    let reviewFetchSeen = false
+    let activeDuringReview = 0
+    host = makeHost({
+      profileContext: { name: 'test', dir: profileDir },
+      sessions: [session],
+    })
+    host.ctx.bail = (event, payload) => {
+      if (event === 'ptc/pause-deadline') {
+        const record = { callId: payload.callId, reason: payload.reason, resumed: false }
+        pauseEvents.push(record)
+        activeLeases.add(record)
+        return {
+          get active() {
+            return !record.resumed
+          },
+          resume() {
+            record.resumed = true
+            activeLeases.delete(record)
+          },
+        }
+      }
+      if (event === 'ptc/deadline-status' && payload === 'call-ptc-paused') {
+        return {
+          budgetMs: 45_000,
+          remainingMs: 40_000,
+          paused: activeLeases.size > 0,
+          pauseReasons: [...activeLeases].map((item) => item.reason),
+          pausedMs: 0,
+        }
+      }
+      return undefined
+    }
+    apply(host.ctx)
+    const fetchDecisions = stubDecisionsFetch(() => {
+      reviewFetchSeen = true
+      activeDuringReview = activeLeases.size
+      return {
+        answers: makeAnswers({
+          risk: 'low',
+          confidence: 0.45,
+          overrides: {
+            production_effect: { type: 'predicate', name: 'production_effect', probability: 0.97 },
+            explicit_authorization: { type: 'predicate', name: 'explicit_authorization', probability: 0.6 },
+          },
+        }),
+      }
+    })
+
+    const outerGate = Promise.withResolvers()
+    const outerPromise = host.waterfall(
+      'tools/execute',
+      {
+        name: 'run_code',
+        callId: 'call-root',
+        rootCallId: 'call-root',
+        arguments: { code: 'tools.bash({})', timeoutMs: 45_000 },
+        agent,
+        signal: new AbortController().signal,
+      },
+      async () => {
+        await outerGate.promise
+        return { content: [], isError: false }
+      },
+    )
+
+    try {
+      const innerExec = makeExec(session, {
+        name: 'bash',
+        callId: 'call-ptc-paused',
+        rootCallId: 'call-root',
+        parent: { callId: 'call-root' },
+        arguments: { command: 'uptime' },
+        schema: { name: 'bash', description: 'Run a command.', parameters: { type: 'object' } },
+      })
+      const preDecision = await host.waterfall('tools/pre-execute', innerExec, async () => ({ kind: 'allow' }))
+      expect(preDecision.kind).toBe('ask')
+      expect(reviewFetchSeen).toBe(true)
+      expect(activeDuringReview).toBe(1)
+      expect(activeLeases.size).toBe(0)
+
+      const approvalGate = Promise.withResolvers()
+      const approvalPromise = host.waterfall(
+        'approval/request',
+        { agent, callId: 'call-ptc-paused', toolName: 'bash', signal: new AbortController().signal },
+        () => approvalGate.promise,
+      )
+      expect(activeLeases.size).toBe(1)
+
+      const pendingRes = await host.routes
+        .get('/api/decision-review/pending')
+        .fetch(new Request(`${BASE}/pending?session=session-${session.id}&callId=call-ptc-paused`))
+      expect(pendingRes.status).toBe(200)
+      const pendingBody = await pendingRes.json()
+      expect(pendingBody.pending.isPtcInner).toBe(true)
+      expect(pendingBody.pending.ptcDeadlineAt).toBeUndefined()
+
+      approvalGate.resolve('allowed-once')
+      await approvalPromise
+      expect(activeLeases.size).toBe(0)
+      expect(pauseEvents).toEqual([
+        { callId: 'call-ptc-paused', reason: 'decision-review', resumed: true },
+        { callId: 'call-ptc-paused', reason: 'decision-review:approval', resumed: true },
+      ])
+    } finally {
+      fetchDecisions.mockRestore()
+      outerGate.resolve()
+      await outerPromise
     }
   })
 })

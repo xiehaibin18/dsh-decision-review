@@ -3,6 +3,7 @@ import * as React from 'react'
 import type { ReviewStats } from '../shared/contracts.js'
 import type { ReviewApi } from './api.js'
 import type { Translate } from './messages.js'
+import { formatKindLabel, formatProfileLabel } from './profiles.js'
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from './ui/popover.js'
 
 interface PillProps {
@@ -56,7 +57,7 @@ export function ApprovalStatsPill({ t, sessionId, api }: PillProps) {
     return null
   }
   const { stats } = reading
-  if (!stats?.reviewed) return null
+  if (!stats) return null
   return <StatsDetails t={t} stats={stats} />
 }
 
@@ -129,6 +130,9 @@ function StatsDetails({ t, stats }: { t: Translate; stats: ReviewStats }) {
         [t('pill.latency.last'), formatDurationMs(latency.lastMs), exactDurationTitle(latency.lastMs)],
       ] as const)
     : null
+  const activeProfile = stats.activeProfile ?? null
+  const activeProfileLabel = activeProfile ? formatProfileLabel(t, activeProfile) : null
+  const activeProfileKindLabel = activeProfile ? formatKindLabel(t, activeProfile.kind) : null
   return (
     <span className="decision-review-stats" ref={setContainer}>
       <Popover>
@@ -146,6 +150,19 @@ function StatsDetails({ t, stats }: { t: Translate; stats: ReviewStats }) {
               {stats.reviewed}
             </span>
           </div>
+          {activeProfile && activeProfileLabel && activeProfileKindLabel && (
+            <div className="decision-review-stats-active-profile">
+              <div className="decision-review-stats-active-profile-top">
+                <span className="decision-review-stats-active-profile-label">{t('pill.profile')}</span>
+                <span className="decision-review-profile-kind-chip" data-kind={activeProfile.kind}>
+                  {activeProfileKindLabel}
+                </span>
+              </div>
+              <div className="decision-review-stats-active-profile-name" title={activeProfileLabel}>
+                {activeProfileLabel}
+              </div>
+            </div>
+          )}
           <dl className="decision-review-stats-list">
             {metrics.map(([metricLabel, value]) => (
               <div key={metricLabel}>

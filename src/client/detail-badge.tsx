@@ -4,6 +4,7 @@ import * as React from 'react'
 import type { ConfigResponse } from '../shared/contracts.js'
 import type { ReviewApi } from './api.js'
 import type { Translate } from './messages.js'
+import { formatProfileLabel } from './profiles.js'
 
 const PACKAGE_NAME = '@local/decision-review'
 const ROW_ID = 'decision-review'
@@ -46,6 +47,7 @@ export function ReviewDetailBadge({ t, api, subject }: ReviewDetailBadgeProps) {
 
   if (!matched || config === null) return null
 
+  const profileLabel = config.runtime.activeProfile ? formatProfileLabel(t, config.runtime.activeProfile) : null
   const state =
     config.problems.length > 0
       ? { tone: 'error' as const, label: t('badge.invalid') }
@@ -53,7 +55,10 @@ export function ReviewDetailBadge({ t, api, subject }: ReviewDetailBadgeProps) {
         ? { tone: 'warn' as const, label: t('badge.paused') }
         : !config.runtime.accepting
           ? { tone: 'muted' as const, label: t('badge.closing') }
-          : { tone: 'ok' as const, label: t('badge.active') }
+          : {
+              tone: 'ok' as const,
+              label: profileLabel ? t('badge.active.withProfile', { profile: profileLabel }) : t('badge.active'),
+            }
 
   return (
     <span className="decision-review-detail-badge" data-tone={state.tone}>

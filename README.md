@@ -3,12 +3,18 @@
 Fork of `@deepseek-ai/dsh-experimental-auto-review` with a pluggable review engine, configured from the Web plugins page.
 The upstream copyright and MIT license are preserved in [LICENSE.upstream](LICENSE.upstream).
 
-## Engines
+## Reviewer profiles and engines
 
-| engine | reviewer | judgment |
+Decision Review supports multiple **reviewer profiles** configured from the Web plugins page (`activeProfileId` + `profiles`, up to 20 custom profiles). The built-in **`session` (Follow session)** profile is always present and cannot be deleted. Custom profiles support two extensible kinds:
+
+| profile kind | protocol | reviewer & judgment |
 |---|---|---|
-| `decisions` (default) | OpenAI Decisions API (`gpt-6-luna`), independent second opinion | 7 typed questions (1 choice + 6 predicates) over a shared review snapshot; deterministic policy composition in `composeDecision()` (v0.5). Illegal verdicts (`high+allow`) are unrepresentable by construction. |
-| `session` | the session's own route/model (official mirror) | the shared review snapshot and the official risk/decision protocol, with the same effective-authorization policy as the Decisions engine. The stream is read with a port of the host's block assembler (`block-start` / `text-delta` / `reasoning-delta` / `block-end` / `finish`), because profile bundles cannot import `@deepseek-ai/*`. A bare denial becomes a localized approval ask instead of an error. |
+| `session` (built-in, non-deletable) | host session route | Reuses the active conversation's model/route with the shared `snapshotAutoReview` projection and strict JSON risk/decision protocol (`REVIEW_POLICY`). |
+| `decision` | `openai-decisions` | OpenAI Decisions API (`POST /v1/decisions`, Bearer auth, e.g. `gpt-6-luna`): 7 typed questions (1 choice + 6 predicates) + optional `operator_rule`, explicit prompt caching (with `prompt_cache_key` bounded to ≤ 64 characters via deterministic `dr:<sha256>` hashing), deterministic `composeDecision()` composition, per-profile thresholds (`0.28 / 0.85 / 0.6 / 0.95 / 0.55`). |
+| `decision` | `google-decisions` | Google Gemini Decisions API (`POST https://generativelanguage.googleapis.com/v1beta/decisions`, `x-goog-api-key`, `gemini-decision-1`): serialized text input + `choice`/`criteria` + `noul` binary checks + optional `operator_rule` (`other` catch-all), zero output tokens, no context caching, normalized into the same deterministic `composeDecision()` pipeline with per-profile thresholds. |
+| `llm` | `openai-responses` | OpenAI Responses API (`POST /v1/responses`, Bearer auth, e.g. `gpt-6-luna`): `instructions` (`REVIEW_POLICY` + rules), `input`, `store: false`, bounded `prompt_cache_key`, configurable `reasoning.effort` (`default` / `none` / `low` / `medium` / `high` / `xhigh` / `max`), strict `json_schema` verdict output (omits `temperature` for reasoning-model compatibility), deterministic rejection of `high+allow` / `low+deny` / refusals. |
+
+All three external HTTP engines (`openai-decisions`, `google-decisions`, `openai-responses`) share bounded `HTTP 429` retry and a per-profile cooldown gate: on rate limits they respect `Retry-After`, OpenAI `x-ratelimit-reset-*` headers, or provider body retry hints (such as `Please retry in 10s`), retry up to twice within `timeoutMs` with positive stagger jitter (max 15 s per wait, interruptible on cancel), and share the profile's cooldown across concurrent sessions to prevent retry storms. Non-429 errors still fail closed immediately (`AUTO_REVIEW_FAILED`).
 
 The Decisions engine keeps its oldest established, still-identical history anchor and a newer secondary checkpoint, with up to four explicit markers in total. After eight successful growing requests and observed cache activity, it can probe a later checkpoint while retaining the original anchor. It promotes the later checkpoint only on aggregate cache reads above the previous observed high-water mark, or restores the still-matching secondary after two successful probes without uplift or three total probe sends (including failed or superseded requests). The working directory and preceding history must match; the pending action and questions are never marked. These are lookup opportunities, not guaranteed hits: [Decisions caching](https://developers.openai.com/api/docs/guides/decisions#reuse-shared-input-with-prompt-caching) requires at least 1,024 shared input tokens. Aggregate usage is not per-marker proof.
 
@@ -24,7 +30,7 @@ Both reviewers are instructed to use the same effective-authorization policy in 
 
 ## Configuration
 
-Settings live in `<profile>/decision-review.settings.json` (plaintext, mode `0600`, written atomically on first save) and are edited live from the plugin's detail page in the Web UI — writes apply to the next review without a reload. Fields: `engine`, `endpoint`, `apiKey`, `model`, `timeoutMs` (integer, 5000–600000), `denialRoute`, thresholds `tConf` / `tHighPred` / `tMedPred` / `tStrongPred` / `tAuth` (calibrated defaults `0.28 / 0.85 / 0.6 / 0.95 / 0.55`), `rules`, and `exemptTools` (up to 50 user-configured tool names, max 128 characters each).
+Settings live in `<profile>/decision-review.settings.json` (plaintext, mode `0600`, written atomically on first save) and are edited live from the plugin's detail page in the Web UI — writes apply to the next review without a reload. Shared fields: `activeProfileId`, `timeoutMs` (integer, 5000–600000), `denialRoute`, `rules`, and `exemptTools` (up to 50 user-configured tool names, max 128 characters each). Each custom profile in `profiles` owns its own `id`, `name`, `kind`, `protocol`, `endpoint`, write-only `apiKey`, `model`, plus either per-profile thresholds (`tConf` / `tHighPred` / `tMedPred` / `tStrongPred` / `tAuth`) for `decision` profiles or `reasoningEffort` for `llm` profiles. Existing pre-`0.8.0` flat settings files automatically migrate on load into an `openai-decisions` profile while preserving stored keys, thresholds, rules, and exempt tools.
 
 The retired `stateBudget` field in an older file is ignored and removed on the next save; it cannot enable truncation.
 
@@ -52,7 +58,7 @@ The detail page talks to the host's authenticated Connection service (`connectio
 | `GET /api/decision-review/pending?session=<id>&callId=<id>` | active pending review snapshot for the approval card, including action summary, reviewer scores, localized reason, and optional `ptcDeadlineAt` |
 | `POST /api/decision-review/exempt-tool` | `{tool}` — one-click add a non-core tool to `exemptTools` from the approval card. Rejects high-impact core tools (`bash`, `write`, `edit`, `apply_patch`, `run_code`, `web_fetch`, `web_search`) and rejects with HTTP 409 while stored settings have `problems` |
 | `POST /api/decision-review/explain` | `{session, callId, locale}` — on-demand objective explanation of a pending call reusing the main session's warm prompt cache (`ctx.on('llm/stream')` capture + neutral tool results + objective user prompt; never passes reviewer scores/reasons or asks for allow/reject advice). Aborts on approval settlement, PTC timeout, or disposal, and caps timeout to the remaining PTC budget |
-| `POST /api/decision-review/test` | smoke test; optional `{scenarios: [...]}` of distinct built-in names (benign / exfiltration / plugin install), runs against the saved settings only |
+| `POST /api/decision-review/test` | smoke test; optional `{profileId, scenarios: [...]}` of distinct built-in names (benign / exfiltration / plugin install), runs against the specified (or active) saved custom `decision` or `llm` profile |
 
 `denialRoute` chooses where a reviewer denial goes: `ask` (default, official semantics) follows the session approval policy — `ask` sessions prompt the user, `never` sessions final-deny; `final` always final-denies and feeds the reason back to the model, which may adapt with a fresh (re-reviewed) call.
 
@@ -60,7 +66,7 @@ The detail page's smoke test runs three synthetic scenarios through the decision
 
 Every reviewed call appends one record to `<profile>/decision-review.log.jsonl` (mode `0600`, rotated at 8 MB, one predecessor kept): engine, tool, route (`allow`/`ask`/`final`/`fail`), latency, the composed verdict with structured `why`, and — decisions engine only — the raw per-predicate answers including refusals, plus token usage. Read-only fast-path calls and smoke tests are not logged. The recorded route reflects what actually happened after the rest of the approval chain: a reviewer verdict that a later layer overrode is not counted as an auto-pass.
 
-The bundle also observes the `approval/request` waterfall without answering, appending one `approval` record per settled ask. The stats route folds the trail (including one rotated predecessor) into per-session counts, token usage, and review latency (`avg` / `p95` / `last`), and the composer dock (slot `conversation.composer.dock`, entry `decision-review-approvals`) shows the session review count and auto-pass rate in a popover, polling every 4 s and staying hidden until the session has at least one reviewed call. The pass rate is the reviewer's own auto-pass share over reviewed calls — asks, final denials, and reviewer failures count against it, while the human's allowed-once answers never do. Exempt and read-only fast-path calls bypass review and stay out of both numbers.
+The bundle also observes the `approval/request` waterfall without answering, appending one `approval` record per settled ask. The stats route folds the trail (including one rotated predecessor) into per-session counts, token usage, and review latency (`avg` / `p95` / `last`), and the composer dock (slot `conversation.composer.dock`, entry `decision-review-approvals`) stays visible even when a session has `0` reviewed calls (showing `0 reviewed` / `评审 0`) so new and forked sessions confirm that Decision Review is active. The dock button itself stays compact without displaying the profile name; opening the popover shows the active profile (name and kind), counts, token usage, and latency, polling every 4 s. The pass rate is the reviewer's own auto-pass share over reviewed calls — asks, final denials, and reviewer failures count against it, while the human's allowed-once answers never do. Exempt and read-only fast-path calls bypass review and stay out of both numbers.
 
 ### Web UI slots and approval experience
 
@@ -69,7 +75,7 @@ The client registers four DSH slots:
 - `plugins.row.config` (`page` / `summary`): live configuration form, rules editor, exempt-tools editor, and smoke test panel.
 - `plugins.detail.badge` (`decision-review-status`): live runtime status badge in the plugin detail header (active engine, paused/valid state, in-flight review count).
 - `conversation.composer.dock` (`decision-review-approvals`): per-session review stats, token usage, and review speed popover.
-- `conversation.composer` (`priority: 0.5` chain takeover for approvals deferred by Decision Review): unified approval card with host-shared Shiki syntax highlighting (`@deepseek-ai/dsh-client-ui-primitives/client`), reviewer reasoning and predicate scores, an on-demand **Explain** callout, a one-click **Whitelist & allow** action for eligible non-core tools, and a red-styled **Reject** button that shows an inline live PTC timeout countdown (`Reject (55s)` / `拒绝（55s）`, intensified at `≤ 30s`) when the pending call runs inside `run_code` (because the host's PTC wall-clock timer does not pause while waiting for approval).
+- `conversation.composer` (`priority: 0.5` chain takeover for approvals deferred by Decision Review): unified approval card with host-shared Shiki syntax highlighting (`@deepseek-ai/dsh-client-ui-primitives/client`), active profile pill, reviewer reasoning and predicate scores, an on-demand **Explain** callout, a one-click **Whitelist & allow** action for eligible non-core tools, and a red-styled **Reject** button that shows an inline live PTC timeout countdown (`Reject (55s)` / `拒绝（55s）`, intensified at `≤ 30s`) when the pending call runs inside `run_code` on hosts without `ptc/pause-deadline` support. On hosts that implement `ptc/pause-deadline` and `ptc/deadline-status`, the plugin pauses the PTC wall-clock deadline while reviewing and while waiting for user approval.
 
 ## Operator rules
 
@@ -116,7 +122,7 @@ bun run build
 dsh plugin --profile YOUR_PROFILE add ./dist --offline --ignore-scripts
 ```
 
-You can also copy `dist/` to a stable location and install it from there without the source checkout or Bun. Keep that directory in place after installation because DSH links local directories. For a portable single file, `bun run pack` archives the same package as `artifacts/local-decision-review-0.7.0.tgz`, which DSH accepts in place of `./dist`.
+You can also copy `dist/` to a stable location and install it from there without the source checkout or Bun. Keep that directory in place after installation because DSH links local directories. For a portable single file, `bun run pack` archives the same package as `artifacts/local-decision-review-0.8.0.tgz`, which DSH accepts in place of `./dist`.
 
 Development requires Bun `>=1.4.4-canary.1` for native formatting, type checking, lint and `bun:test`. CI pins the baseline npm distribution `bun@1.4.3-canary.20261021.1` (binary `1.4.4-canary.1+963452075`) for reproducibility, while local workflows accept any newer Bun version that meets the minimum. See the [development guide](https://github.com/xiehaibin18/dsh-decision-review/blob/main/docs/development.md) for isolated toolchain setup, source/output boundaries, commands, and local installation.
 
@@ -126,7 +132,7 @@ bun run check
 bun run pack
 bun run verify:package
 bun run verify:host dist
-bun run verify:host artifacts/local-decision-review-0.7.0.tgz
+bun run verify:host artifacts/local-decision-review-0.8.0.tgz
 ```
 
 `verify:package` builds from two clean source copies and compares tarball bytes. It installs both a detached copy of `dist/` and the tarball offline with empty package caches, verifies that they install identical files, and probes both in isolated Node processes. It also reruns the native Bun regressions against the installed package bytes.

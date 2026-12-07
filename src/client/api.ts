@@ -16,7 +16,7 @@ import {
 export interface ReviewApi {
   loadConfig(signal: AbortSignal): Promise<ConfigResponse>
   saveSettings(settings: SettingsUpdate, signal: AbortSignal): Promise<SaveResponse>
-  runSmokeTest(signal: AbortSignal): Promise<TestResponse>
+  runSmokeTest(signal: AbortSignal, profileId?: string): Promise<TestResponse>
   getStats(sessionId: string, signal: AbortSignal): Promise<ReviewStats | null>
   getPending(sessionId: string, callId: string, signal: AbortSignal): Promise<PendingReview | null>
   exemptTool?(tool: string, signal: AbortSignal): Promise<ExemptToolResponse>
@@ -36,7 +36,7 @@ export function createReviewApi(base = API_BASE): ReviewApi {
   return {
     loadConfig: (signal) => requestSettings<ConfigResponse>(base + '/config', signal),
     saveSettings: (settings, signal) => requestSettings<SaveResponse>(base + '/save', signal, { settings }),
-    runSmokeTest: (signal) => requestJson(base + '/test', signal, {}),
+    runSmokeTest: (signal, profileId) => requestJson(base + '/test', signal, profileId ? { profileId } : {}),
     async getStats(sessionId, signal) {
       // The host may pass `session-<uuid>`. Trails are indexed by bare UUID.
       const id = sessionId.replace(/^session-/, '')

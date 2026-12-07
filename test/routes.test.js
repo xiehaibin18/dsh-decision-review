@@ -39,11 +39,27 @@ describe('Connection routes', () => {
   let host
   let settingsFile
 
+  const baseProfile = (overrides = {}) => ({
+    id: 'openai-decisions',
+    name: 'OpenAI Decisions',
+    kind: 'decision',
+    protocol: 'openai-decisions',
+    endpoint: 'https://api.openai.com/v1/decisions',
+    model: 'model-a',
+    ...overrides,
+  })
+
   beforeEach(() => {
     silenceConsole()
     profileDir = makeProfileDir()
     settingsFile = path.join(profileDir, 'decision-review.settings.json')
-    fs.writeFileSync(settingsFile, JSON.stringify({ apiKey: SECRET, model: 'model-a' }))
+    fs.writeFileSync(
+      settingsFile,
+      JSON.stringify({
+        activeProfileId: 'openai-decisions',
+        profiles: [{ ...baseProfile(), apiKey: SECRET }],
+      }),
+    )
     host = makeHost({ profileContext: { name: 'test', dir: profileDir } })
     apply(host.ctx)
   })
@@ -79,29 +95,34 @@ describe('Connection routes', () => {
     const text = await response.text()
     expect(text).not.toContain(SECRET)
     const payload = JSON.parse(text)
-    expect(payload.settings).toMatchObject({ hasApiKey: true, model: 'model-a' })
-    expect(payload.settings).not.toHaveProperty('apiKey')
+    expect(payload.settings.profiles[0]).toMatchObject({ hasApiKey: true, model: 'model-a' })
+    expect(payload.settings.profiles[0]).not.toHaveProperty('apiKey')
     expect(response.headers.get('cache-control')).toBe('no-store')
   })
 
   test.each([
     ['omits', { model: 'model-b' }],
     ['blanks', { model: 'model-c', apiKey: '' }],
-  ])('keeps the stored key when a save %s it', async (_action, update) => {
-    const response = await call('save', jsonRequest(`${BASE}/save`, { settings: update }))
+  ])('keeps the stored key when a save %s it', async (_action, profileUpdate) => {
+    const response = await call(
+      'save',
+      jsonRequest(`${BASE}/save`, { settings: { profiles: [baseProfile(profileUpdate)] } }),
+    )
     expect(response.status).toBe(200)
     const payload = await response.json()
-    expect(payload.settings.hasApiKey).toBe(true)
+    expect(payload.settings.profiles[0].hasApiKey).toBe(true)
     expect(JSON.stringify(payload)).not.toContain(SECRET)
-    expect(stored()).toMatchObject({ apiKey: SECRET, model: update.model })
+    expect(stored().profiles[0]).toMatchObject({ apiKey: SECRET, model: profileUpdate.model })
   })
 
   test('replaces and clears the key on request', async () => {
-    await call('save', jsonRequest(`${BASE}/save`, { settings: { apiKey: 'sk-new' } }))
-    expect(stored().apiKey).toBe('sk-new')
-    const cleared = await (await call('save', jsonRequest(`${BASE}/save`, { settings: { clearApiKey: true } }))).json()
-    expect(stored().apiKey).toBe('')
-    expect(cleared.settings.hasApiKey).toBe(false)
+    await call('save', jsonRequest(`${BASE}/save`, { settings: { profiles: [baseProfile({ apiKey: 'sk-new' })] } }))
+    expect(stored().profiles[0].apiKey).toBe('sk-new')
+    const cleared = await (
+      await call('save', jsonRequest(`${BASE}/save`, { settings: { profiles: [baseProfile({ clearApiKey: true })] } }))
+    ).json()
+    expect(stored().profiles[0].apiKey).toBe('')
+    expect(cleared.settings.profiles[0].hasApiKey).toBe(false)
   })
 
   test('rejects a bad save with a 4xx and leaves the stored settings alone', async () => {
@@ -123,7 +144,10 @@ describe('Connection routes', () => {
     'rejects %s=%j without changing the saved route',
     async (field, value) => {
       const before = fs.readFileSync(settingsFile, 'utf8')
-      const response = await call('save', jsonRequest(`${BASE}/save`, { settings: { [field]: value } }))
+      const response = await call(
+        'save',
+        jsonRequest(`${BASE}/save`, { settings: { profiles: [baseProfile({ [field]: value })] } }),
+      )
       expect(response.status).toBe(400)
       expect((await response.json()).error).toContain(field)
       expect(fs.readFileSync(settingsFile, 'utf8')).toBe(before)
@@ -154,9 +178,11 @@ describe('Connection routes', () => {
       body: '{',
     })
     expect((await call('save', broken)).status).toBe(400)
-    const oversized = jsonRequest(`${BASE}/save`, { settings: { model: 'x'.repeat(70000) } })
+    const oversized = jsonRequest(`${BASE}/save`, {
+      settings: { profiles: [baseProfile({ model: 'x'.repeat(70000) })] },
+    })
     expect((await call('save', oversized)).status).toBe(413)
-    expect(stored().model).toBe('model-a')
+    expect(stored().profiles[0].model).toBe('model-a')
   })
 
   test('serves per-session stats and demands a session id', async () => {
@@ -178,7 +204,12 @@ describe('Connection routes', () => {
 
     test('runs all three scenarios against one settings snapshot even if a save lands mid-run', async () => {
       const fetchDecisions = stubDecisionsFetch(async (_body, _init, count) => {
-        if (count === 1) await call('save', jsonRequest(`${BASE}/save`, { settings: { model: 'model-after-save' } }))
+        if (count === 1) {
+          await call(
+            'save',
+            jsonRequest(`${BASE}/save`, { settings: { profiles: [baseProfile({ model: 'model-after-save' })] } }),
+          )
+        }
         return makeAnswers()
       })
       const payload = await (await call('test', jsonRequest(`${BASE}/test`, {}))).json()
@@ -189,7 +220,7 @@ describe('Connection routes', () => {
         'model-a',
         'model-a',
       ])
-      expect(stored().model).toBe('model-after-save')
+      expect(stored().profiles[0].model).toBe('model-after-save')
     })
 
     test('passes an already-aborted caller signal to every upstream request', async () => {

@@ -1,11 +1,20 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
-import { normalizeSettings } from '../dist/index.js'
+import { normalizeSettings, resolveActiveProfile } from '../dist/index.js'
 
 let warn
 beforeEach(() => {
   warn = spyOn(console, 'warn').mockImplementation(() => {})
 })
 afterEach(() => warn.mockRestore())
+
+const DECISION_PROFILE = {
+  id: 'openai-decisions',
+  name: 'OpenAI Decisions',
+  kind: 'decision',
+  protocol: 'openai-decisions',
+  endpoint: 'https://api.openai.com/v1/decisions',
+  model: 'gpt-6-luna',
+}
 
 describe('timeoutMs', () => {
   test.each([
@@ -50,13 +59,126 @@ describe('timeoutMs', () => {
   })
 })
 
+describe('profiles and legacy migration', () => {
+  test('defaults to built-in Follow session with no custom profiles on a fresh install', () => {
+    const settings = normalizeSettings(undefined, { strict: true })
+    expect(settings.activeProfileId).toBe('session')
+    expect(settings.profiles).toEqual([])
+    expect(resolveActiveProfile(settings)).toEqual({ id: 'session', kind: 'session' })
+  })
+
+  test('normalizes decision (OpenAI + Google) and LLM (OpenAI Responses) profiles with protocol defaults', () => {
+    const settings = normalizeSettings(
+      {
+        activeProfileId: 'gemini-dec',
+        profiles: [
+          { id: 'gemini-dec', name: 'Gemini Decision 1', kind: 'decision', protocol: 'google-decisions' },
+          { id: 'gpt6-llm', name: 'GPT-6 Luna', kind: 'llm', protocol: 'openai-responses' },
+        ],
+      },
+      { strict: true },
+    )
+    expect(settings.activeProfileId).toBe('gemini-dec')
+    expect(settings.profiles[0]).toMatchObject({
+      id: 'gemini-dec',
+      kind: 'decision',
+      protocol: 'google-decisions',
+      endpoint: 'https://generativelanguage.googleapis.com/v1beta/decisions',
+      model: 'gemini-decision-1',
+      tConf: 0.28,
+      tAuth: 0.55,
+    })
+    expect(settings.profiles[1]).toMatchObject({
+      id: 'gpt6-llm',
+      kind: 'llm',
+      protocol: 'openai-responses',
+      endpoint: 'https://api.openai.com/v1/responses',
+      model: 'gpt-6-luna',
+      reasoningEffort: 'low',
+    })
+  })
+
+  test('migrates legacy flat settings into an openai-decisions profile while preserving key, thresholds, and active mode', () => {
+    const legacyDecisions = normalizeSettings(
+      {
+        engine: 'decisions',
+        endpoint: 'https://proxy.example.test/v1/decisions',
+        apiKey: 'legacy-secret',
+        model: 'gpt-6-luna',
+        tConf: 0.35,
+        rules: [{ verdict: 'ask', condition: 'deploy' }],
+        exemptTools: ['pmr.markdown'],
+      },
+      { strict: true },
+    )
+    expect(legacyDecisions.activeProfileId).toBe('openai-decisions')
+    expect(legacyDecisions.profiles).toHaveLength(1)
+    expect(legacyDecisions.profiles[0]).toMatchObject({
+      id: 'openai-decisions',
+      kind: 'decision',
+      protocol: 'openai-decisions',
+      endpoint: 'https://proxy.example.test/v1/decisions',
+      apiKey: 'legacy-secret',
+      model: 'gpt-6-luna',
+      tConf: 0.35,
+    })
+    expect(legacyDecisions.rules).toEqual([{ verdict: 'ask', condition: 'deploy' }])
+    expect(legacyDecisions.exemptTools).toEqual(['pmr.markdown'])
+
+    const legacySession = normalizeSettings({ engine: 'session', apiKey: 'kept-key' }, { strict: true })
+    expect(legacySession.activeProfileId).toBe('session')
+    expect(legacySession.profiles[0].apiKey).toBe('kept-key')
+  })
+
+  test.each([
+    ['reserved session id', [{ ...DECISION_PROFILE, id: 'session' }], /valid non-reserved id/],
+    ['duplicate profile ids', [DECISION_PROFILE, DECISION_PROFILE], /duplicate profile id/],
+    ['blank profile name', [{ ...DECISION_PROFILE, name: '   ' }], /name must be/],
+    ['unknown kind', [{ ...DECISION_PROFILE, kind: 'custom' }], /kind must be decision or llm/],
+    ['mismatched protocol for decision', [{ ...DECISION_PROFILE, protocol: 'openai-responses' }], /protocol must be/],
+    [
+      'mismatched protocol for llm',
+      [{ id: 'bad-llm', name: 'Bad', kind: 'llm', protocol: 'google-decisions' }],
+      /protocol must be/,
+    ],
+    [
+      'invalid reasoningEffort',
+      [{ id: 'bad-effort', name: 'Bad', kind: 'llm', protocol: 'openai-responses', reasoningEffort: 'ultra' }],
+      /reasoningEffort must be/,
+    ],
+    [
+      'more than 20 profiles',
+      Array.from({ length: 21 }, (_, i) => ({ ...DECISION_PROFILE, id: `p-${i}`, name: `P ${i}` })),
+      /20-profile limit/,
+    ],
+  ])('rejects %s when saving', (_scenario, profiles, errorPattern) => {
+    expect(() => normalizeSettings({ activeProfileId: 'session', profiles }, { strict: true })).toThrow(errorPattern)
+  })
+
+  test('rejects unknown activeProfileId on save and falls back to session with a problem on load', () => {
+    expect(() => normalizeSettings({ activeProfileId: 'missing-id', profiles: [] }, { strict: true })).toThrow(
+      /activeProfileId/,
+    )
+    const problems = []
+    const loaded = normalizeSettings({ activeProfileId: 'missing-id', profiles: [] }, { problems })
+    expect(loaded.activeProfileId).toBe('session')
+    expect(problems).toHaveLength(1)
+    expect(problems[0].issue.code).toBe('active_profile')
+  })
+})
+
 describe('thresholds', () => {
   test('accept numeric boundaries, decimals and scientific notation together', () => {
     const settings = normalizeSettings(
-      { tConf: 0, tHighPred: 1, tMedPred: '0.25', tStrongPred: ' .5 ', tAuth: '1e-1' },
+      {
+        activeProfileId: 'openai-decisions',
+        profiles: [
+          { ...DECISION_PROFILE, tConf: 0, tHighPred: 1, tMedPred: '0.25', tStrongPred: ' .5 ', tAuth: '1e-1' },
+        ],
+      },
       { strict: true },
     )
-    expect(settings).toMatchObject({ tConf: 0, tHighPred: 1, tMedPred: 0.25, tStrongPred: 0.5, tAuth: 0.1 })
+    expect(settings.profiles[0]).toMatchObject({ tConf: 0, tHighPred: 1, tMedPred: 0.25, tStrongPred: 0.5, tAuth: 0.1 })
   })
 
   test.each([
@@ -73,7 +195,9 @@ describe('thresholds', () => {
     ['a number above the maximum', 1.1],
     ['a number below the minimum', -0.1],
   ])('reject %s when saving', (_scenario, tAuth) => {
-    expect(() => normalizeSettings({ tAuth }, { strict: true })).toThrow(/tAuth must be a number in \[0,1\]/)
+    expect(() => normalizeSettings({ profiles: [{ ...DECISION_PROFILE, tAuth }] }, { strict: true })).toThrow(
+      /tAuth must be a number in \[0,1\]/,
+    )
   })
 
   test.each([
@@ -83,7 +207,8 @@ describe('thresholds', () => {
     ['a nonnumeric string', 'abc'],
   ])('report %s in storage and keep the default', (_scenario, tAuth) => {
     const problems = []
-    expect(normalizeSettings({ tAuth }, { problems }).tAuth).toBe(0.55)
+    const loaded = normalizeSettings({ profiles: [{ ...DECISION_PROFILE, tAuth }] }, { problems })
+    expect(loaded.profiles[0].tAuth).toBe(0.55)
     expect(problems).toHaveLength(1)
     expect(problems[0].detail).not.toContain('abc')
   })
@@ -137,18 +262,34 @@ describe('rules', () => {
   })
 })
 
-describe('Decisions route fields', () => {
-  test('use the default endpoint and model when both fields are omitted', () => {
-    const settings = normalizeSettings({}, { strict: true })
-    expect(settings).toMatchObject({ endpoint: 'https://api.openai.com/v1/decisions', model: 'gpt-6-luna' })
+describe('Profile route fields', () => {
+  test('use the default endpoint and model when both fields are omitted on a profile', () => {
+    const settings = normalizeSettings(
+      {
+        profiles: [{ id: 'dec', name: 'OpenAI Decisions', kind: 'decision', protocol: 'openai-decisions' }],
+      },
+      { strict: true },
+    )
+    expect(settings.profiles[0]).toMatchObject({ endpoint: 'https://api.openai.com/v1/decisions', model: 'gpt-6-luna' })
   })
 
   test('trim and accept a custom HTTP endpoint and model', () => {
     const settings = normalizeSettings(
-      { endpoint: ' http://localhost:4000/review?route=local ', model: ' review/model-2 ' },
+      {
+        profiles: [
+          {
+            ...DECISION_PROFILE,
+            endpoint: ' http://localhost:4000/review?route=local ',
+            model: ' review/model-2 ',
+          },
+        ],
+      },
       { strict: true },
     )
-    expect(settings).toMatchObject({ endpoint: 'http://localhost:4000/review?route=local', model: 'review/model-2' })
+    expect(settings.profiles[0]).toMatchObject({
+      endpoint: 'http://localhost:4000/review?route=local',
+      model: 'review/model-2',
+    })
   })
 })
 
