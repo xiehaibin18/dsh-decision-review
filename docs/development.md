@@ -1,6 +1,6 @@
 # 开发与安装
 
-工程使用 Bun `>=1.4.4-canary.1` 构建；安装后的插件由 DSH 的 Node 宿主运行。当前仅支持 DSH `>=0.2.3-alpha.3`（不再兼容 `0.2.2-rc.*` 与更旧的 alpha），要求 Node `^24.22.3 || >=26.13.1`，客户端使用宿主的 React 19 共享实例。开发依赖使用 `0.2.3-alpha.3`（含 Cordis `4.2.0-alpha.2`）的类型声明。
+工程使用 Bun `>=1.4.4-canary.1` 构建；安装后的插件由 DSH 的 Node 宿主运行。当前仅支持 DSH `>=0.2.3-alpha.3`（不再兼容 `0.2.2-rc.*` 与更旧的 alpha），要求 Node `^24.22.3 || >=26.13.1`，客户端使用宿主的 React 19 共享实例。开发依赖使用 `0.2.3-alpha.4`（含 Cordis `4.2.0-alpha.3`）的类型声明。
 
 ## 工具链要求
 
@@ -38,7 +38,7 @@ bun install --frozen-lockfile
 
 开发依赖 [dsh-plugin-dev](https://github.com/xiehaibin18/dsh-plugin-dev) 提供 Bun 预览服务器、语言和主题控件，以及构建后的运行时导入检查。`package.json` 使用完整 GitHub 提交 SHA 固定源码版本。更新时同步提交 `bun.lock`，并按安装包验收验证生产产物。
 
-服务端构建目标明确为 Node ESM，产物打包 `effect`（零传递依赖）并仅保留 Node 内置模块导入。客户端输出 CJS 后包装为 DSH 的 `window.__ModuleLoader__.load` 工厂：只从宿主共享模块表取用 `react`、`react/jsx-runtime` 和 `react-dom`。`@ui-sdk/core`、`@ui-sdk/react` 与样式辅助库进入客户端生产包，宿主类型包只用于编译，Tailwind 只用于生成 CSS。构建检查输入元数据和最终 JavaScript 导入，防止打入第二份 React 或留下未声明的运行时导入。产物不包含源码映射、本机绝对路径或开发服务器地址。
+服务端构建目标明确为 Node ESM，产物打包 `effect`（零传递依赖）并仅保留 Node 内置模块导入。客户端输出 CJS 后包装为 DSH 的 `window.__ModuleLoader__.load` 工厂：从宿主共享模块表取用 `react`、`react/jsx-runtime`、`react-dom`，并通过 `dsh.client.external` 复用宿主的 `@deepseek-ai/dsh-client-ui-primitives/client`（共享 Shiki 代码高亮，不向客户端打入 Shiki）。`@ui-sdk/core`、`@ui-sdk/react` 与样式辅助库进入客户端生产包，宿主类型包只用于编译，Tailwind 只用于生成 CSS。构建检查输入元数据和最终 JavaScript 导入，防止打入第二份 React、Shiki 或留下未声明的运行时导入。产物不包含源码映射、本机绝对路径或开发服务器地址。
 
 ## 维护约定
 
@@ -83,7 +83,7 @@ bun run pack
 bun run verify:package
 bun run verify:package --keep
 bun run verify:host --dsh /usr/local/bin/dsh dist
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.5.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.7.0.tgz
 ```
 
 `verify:package` 从当前 Git 源文件及尚未提交的新增源文件创建两个独立临时副本，不复制忽略的依赖、产物或配置文件；分别冻结安装、严格检查、构建并打包，比较 tarball SHA-256。它会把 `dist/` 复制到源码树之外，分别在空缓存目录中离线安装目录和 tarball，核对两者安装出的文件逐字节一致，并用隔离 Node 子进程分别验证导出、资源和关键生产行为。Bun 针对已安装产物重跑同一套回归。真实 React DOM 测试使用的 React/jsdom 仅为测试工具依赖，不进入生产消费目录。
@@ -105,12 +105,12 @@ DSH 会链接安装目录。可以把整个 `dist/` 复制到固定位置再安�
 
 ```sh
 bun run pack
-dsh plugin --profile YOUR_PROFILE add ./artifacts/local-decision-review-0.2.0.tgz --offline --ignore-scripts
+dsh plugin --profile YOUR_PROFILE add ./artifacts/local-decision-review-0.7.0.tgz --offline --ignore-scripts
 ```
 
 安装只需要完整的 `dist/` 或 tarball 与支持版本的 DSH。构建工具、源码和开发依赖不进入交付包。启用本插件时，官方 auto-review 插件应保持禁用；两者使用同一个 Auto 集成槽位。
 
-本阶段保留 PR #2 的生命周期、授权、无损多行规则和 i18n 行为。DSH rc.1 的同值权限选择不写事件，以及未修改宿主忽略 Auto presentation metadata 的限制仍然存在，详见 README。配置面板、规则和测试结果现已整理为共享 TSX 组件，Bun 热更新预览见[独立预览说明](preview.md)。配置与规则的基础控件已接入 shadcn/ui 的 Base UI 版本。
+当前 `0.7.0` 保留既有的生命周期、授权、无损多行规则和 i18n 行为，并在 `0.5.0`–`0.7.0` 陆续增加了自定义免审工具白名单、评审耗时统计、统一审批卡片（`conversation.composer` 接管 + `plugins.detail.badge` 徽章 + 宿主共享高亮）、主会话缓存复用的「解释一下」、一键「加入白名单并允许」与 PTC 倒计时。DSH 同值权限选择不写事件，以及未修改宿主忽略 Auto presentation metadata 的限制仍然存在，详见 README。客户端界面使用共享 TSX 组件与 `@ui-sdk/react` 控件，Bun 热更新预览见[独立预览说明](preview.md)。
 
 类型迁移保留了合法输入的原有裁决与协议。解析边界有两处小调整：评审日志中的非对象 JSON 记录会被跳过；部分畸形 Decisions 字段返回明确的校验错误，仍然失败关闭。公开辅助函数原有的数字字符串置信度比较和空拒绝原因回退也保留了回归覆盖。
 

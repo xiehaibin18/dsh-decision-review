@@ -45,10 +45,12 @@ bun run verify:package
 | `stored-settings` | 无效配置暂停、显式修复、保存原子性、备份、密钥和错误不回显 | 临时 profile、fetch spy、持久化断言 |
 | `review-flow` | 完整审查输入、两个拒绝路径、下游限制、硬拒绝、统计和 trail | 原生 mock/断言，假时钟验证超时与取消 |
 | `session-engine` | 严格流协议、结束原因、完整上下文、撤销与后续限制、会话路由 | 异步拒绝匹配、协议表、假时钟 |
-| `routes` | 受保护路由注册、配置/保存/统计/烟测、密钥不回显、烟测冻结配置 | spy、临时文件、请求/响应断言 |
+| `routes` | 受保护路由注册、配置/保存/统计/待审批/白名单/解释/烟测、密钥不回显、烟测冻结配置 | spy、临时文件、请求/响应断言 |
+| `effect-runtime` | Effect 4 `ManagedRuntime` / `FiberSet` 生命周期、并发取消与资源清理 | 受控异步效果、取消信号与退出断言 |
+| `explain-and-exempt` | 主会话缓存复用解释、客观提示约束、一键白名单限制、PTC 截止时间追踪与自动中止 | 模拟宿主 `llm/stream`、`tools/execute` 与超时/结算边界断言 |
 | `host-integration` | profile 选择、恢复与子会话权限、Auto 注册/卸载、取消并排空评审 | 生命周期 hooks、临时目录、异步清理 |
-| `client` | 模式切换、保存状态、非法配置修复、多行规则、中英文和统计轮询 | 真实 React/jsdom、原生 mock、时间与清理控制 |
-| `client-dom` | 构建的 classic ModuleLoader、真实 React 挂载、保存和重新加载 | jsdom + React act，完整卸载与全局恢复 |
+| `client` | 模式切换、保存状态、非法配置修复、多行规则、免审工具、中英文和统计轮询 | 真实 React/jsdom、原生 mock、时间与清理控制 |
+| `client-dom` | 构建的 classic ModuleLoader、4 个客户端 slot 挂载、统一审批卡片（解释/白名单/PTC 倒计时）、保存和重新加载 | jsdom + React act，完整卸载与全局恢复 |
 | `preload` | 导入、初始化、测试及收尾阶段的意外 fetch 不得漏报；后续用例和文件不受污染 | 真正启动 Bun 子进程，核验退出码、诊断、正常对照及临时 profile 清理 |
 
 所有审查输入、密钥和会话都是合成数据。Connection 的鉴权声明由模拟宿主测试检查；真正 HTTP 401 和认证 cookie 的有效性属于独立 DSH 验收，不能从模拟路由调用推断。
@@ -82,7 +84,7 @@ JUnit 位于 `artifacts/test/junit.xml`，文本覆盖率输出到日志，LCOV 
 
 ```sh
 bun run verify:host --dsh /usr/local/bin/dsh dist
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.2.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.7.0.tgz
 ```
 
 CI 不安装或启动真实 DSH，也不声称完成宿主验收。该入口的隔离及范围见[宿主验收说明](host-verification.md)。禁止用真实模型、真实用户 profile 或运行中宿主代替测试 fixtures。
@@ -101,7 +103,7 @@ CI 不安装或启动真实 DSH，也不声称完成宿主验收。该入口的�
 
 `bun run test` and `bun run test:ci` also include `preview/service.test.ts`, `preview/verifier.test.js` and `preview/scoped-css.test.js` in the same isolated Bun invocation. The service checks exercise the real settings normalizer through synthetic HTTP requests: write-only keys, strict validation, per-session isolation, invalid-config repair, multiline round trips, fault recovery, test-list validation, cancellation and the deterministic composer. The CSS checks accept scoped selector lists and nested modifiers while rejecting rules that escape the plugin scope. The existing preload still rejects unexpected provider fetches. `bun run test:preview` runs just these source-only checks.
 
-The installed-byte suite remains `test/` only: its production tests load the packed `dist/`, including the new shared-client lifecycle checks. Preview sources are deliberately absent from that harness and the consumer. The Node probe now also checks the injected stylesheet's registration and disposal. Build metadata rejects preview sources and bundled React/React DOM in production client output.
+The installed-byte suite remains `test/` only: its production tests load the packed `dist/`, including the new shared-client lifecycle checks. Preview sources are deliberately absent from that harness and the consumer. The Node probe now also checks the injected stylesheet's registration and disposal. Build metadata rejects preview sources, bundled React/React DOM, and bundled `@deepseek-ai/dsh-client-ui-primitives` / Shiki in production client output.
 
 Real browser checks are separate from unit tests: see [preview acceptance](preview-acceptance.md). Run `bun run verify:preview -- http://127.0.0.1:PORT --hmr` against a running preview to exercise the interface and temporarily edit/restore the shared TSX, CSS, Tailwind input, and HTML entry. It uses a fresh Bun.WebView Chrome process and writes local evidence under `artifacts/browser/`; it is optional and is not part of headless CI.
 

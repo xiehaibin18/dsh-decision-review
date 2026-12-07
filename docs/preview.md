@@ -17,8 +17,9 @@ PREVIEW_PORT=0 bun run dev
 
 | 槽位选项 | 注册与位置 |
 | --- | --- |
-| 插件详情 · 配置 | `plugins.row.config` 的 `page` 视图：在插件行的标题和说明下方挂载真实 `ConfigPanel`。该注册另有简短的 `summary` 视图；`plugins.detail.actions` 是详情页顶部的操作槽位。 |
-| 会话输入框 · 统计栏 | `conversation.composer.dock`：在会话输入框卡片下方，和宿主统计读数并排显示真实 `ApprovalStatsPill`。 |
+| 插件详情 · 配置 | `plugins.row.config` 的 `page` 视图：在插件行的标题和说明下方挂载真实 `ConfigPanel`，同时在详情页头部渲染 `plugins.detail.badge`（`ReviewDetailBadge`）。`plugins.row.config` 另有简短的 `summary` 视图。 |
+| 会话输入框 · 统计栏 | `conversation.composer.dock`：在会话输入框卡片下方，和宿主统计读数并排显示真实 `ApprovalStatsPill`（含评审计数、自动放行率、token 用量与评审耗时）。 |
+| 会话审批 · 评审说明卡 | 对应宿主 `conversation.composer`（`priority: 0.5`）接管后的统一审批卡片 `UnifiedApprovalComposer`（预览槽位键 `conversation.approval.context`），提供 7 组审批示例，覆盖「解释一下」、一键「加入白名单并允许」和带 PTC 倒计时的红色「拒绝」按钮。支持 URL 参数 `?slot=&case=&theme=` 直达指定视图。 |
 
 拖动画布右下角，或输入宽、高后按 Enter 或离开输入框，可调整窗口的逻辑尺寸。桌面尺寸为 1280 × 820，最小窗口为 520 × 600；输入和拖动均遵守最小尺寸。「缩放」只改变显示比例；默认「适应空间」让窗口适配可用区域，固定比例下较大的画布可以滚动查看。侧栏与详情留白始终根据逻辑尺寸变化。
 
@@ -53,11 +54,12 @@ macOS 壳以 DSH `dsh-v0.2.2-rc.1`（`66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`�
 | --- | --- |
 | `src/client/index.ts` | DSH slot/locale 注册、HTTP 客户端注入、共享 CSS 的安装与清理 |
 | `src/client/panel.tsx` | 配置加载与表单状态；真实保存、错误和未保存修改行为 |
-| `src/client/rules-editor.tsx`、`rules.ts` | 规则组件与草稿校验 |
-| `src/client/smoke-test.tsx`、`stats-pill.tsx` | 真实测试结果和统计展示 |
+| `src/client/rules-editor.tsx`、`rules.ts`、`exempt-tools.ts` | 规则组件与草稿校验、免审工具白名单规范化 |
+| `src/client/smoke-test.tsx`、`stats-pill.tsx`、`detail-badge.tsx` | 真实测试结果、会话统计浮层与插件详情运行态徽章 |
+| `src/client/pending-approval-card.tsx`、`highlighted-code.tsx` | 统一审批卡片（评审原因、分值、解释一下、一键白名单、PTC 倒计时）与宿主共享代码高亮适配 |
 | `src/client/api.ts` | 两个入口共用的 `ReviewApi` 与 HTTP/JSON 客户端，支持取消 |
 | `src/client/messages.ts`、`styles.ts`、`styles.css` | 两个入口共用的文案与业务样式 |
-| `src/client/ui/`、`scripts/build-ui-css.ts` | 共享 shadcn/ui 控件与同一份编译 CSS |
+| `src/client/ui/`、`scripts/build-ui-css.ts` | 共享 `@ui-sdk/react`（`ui-sdk.dev`）控件封装与同一份编译 CSS |
 | `preview/main.tsx`、`app.tsx` | 独立 React DOM 根、槽位选择和场景控制 |
 | `preview/canvas.tsx`、`host-preview.tsx` | 可调整的逻辑画布、静态 DSH 宿主壳及业务组件的挂载边界 |
 | `preview/http.ts`、`locale.ts`、`preview.css` | 场景控制请求、语言解析及代表性宿主主题变量注入 |
@@ -76,7 +78,7 @@ macOS 壳以 DSH `dsh-v0.2.2-rc.1`（`66491b05e3f05ad35bcdd4f6cd7ed26041d9e3db`�
 
 界面衍生值直接由 props、状态或请求结果计算，保存等用户动作由事件处理器发起。确实需要随挂载同步的加载、轮询或订阅可以使用 Effect，但应明确资源所有者、触发条件、取消和清理方式，并防止过期响应覆盖当前状态；不通过 Effect 将可直接计算的值回写为第二份状态。不引入零 Effect 门禁，也不为遵循文件模板拆分简单组件。
 
-配置面板和规则编辑器使用本地维护的 shadcn/ui Base UI 控件与插件作用域 CSS，沿用宿主的 React、React DOM 和明暗主题。重要交互先在共享预览中建立有代表性的正常、加载、错误或草稿场景，再按影响范围检查真实宿主；文案、间距等微调直接验证受影响场景。需要产品取舍时说明选项、影响和推荐，不为每次 UI 修改增加固定阶段审批。
+配置面板、规则编辑器、审批卡片和统计浮层使用本地维护的 `@ui-sdk/react`（`ui-sdk.dev`）控件与插件作用域 CSS，沿用宿主的 React、React DOM 和明暗主题。重要交互先在共享预览中建立有代表性的正常、加载、错误或草稿场景，再按影响范围检查真实宿主；文案、间距等微调直接验证受影响场景。需要产品取舍时说明选项、影响和推荐，不为每次 UI 修改增加固定阶段审批。
 
 产品文案包含错误、提示、placeholder、ARIA 名称、tooltip 和状态格式化文字。客户端文案归 `src/client/messages.ts`，服务端本地化裁决原因归 `src/server/review-outcome.ts`，插件元数据归 `assets/locale/`；修改时同步对应中英文键、占位符和语义，不向组件添加另一套兜底文案。用户输入、模型原文、代码和规则内容不是产品文案，保持原样，特别是规则的空白与换行；逻辑判断使用稳定标识，不匹配翻译后的显示文本。
 
@@ -109,7 +111,7 @@ bun run test:preview
 # 先启动 dev；需要本机 Chrome/Chromium 和固定 Bun 的 WebView。
 bun run verify:preview -- http://127.0.0.1:4317 --hmr
 bun run verify:package
-bun run verify:host --dsh /usr/local/bin/dsh artifacts/verification/local-decision-review-0.1.0.tgz
+bun run verify:host --dsh /usr/local/bin/dsh artifacts/local-decision-review-0.7.0.tgz
 ```
 
 浏览器验证使用独立、临时的 Chrome 进程，保存截图与 JSON 证据到 `artifacts/browser/`。`--hmr` 会临时修改并还原本工作树的共享 TSX、CSS 和 HTML；验证时仍应避免同时编辑这三个文件。每次写入和还原前，脚本会核对当前内容是否仍为自己预期的版本；发现变化时保留当前文件、报告具体路径并以失败退出，不把旧快照覆盖回去。正常还原与异常清理使用同一路径，一份文件冲突或恢复失败不会阻止其余文件清理；验证错误和清理冲突共同写入失败诊断。保留下来的文件可能同时包含编辑器修改与临时 HMR 标记，应手动检查后再验证。内容检查不使用跨进程锁。浏览器在导航、验证或证据保存失败时也会关闭；由开发者另行启动的预览服务仍由开发者管理。省略该参数可仅检查交互。

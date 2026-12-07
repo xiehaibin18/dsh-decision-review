@@ -24,7 +24,7 @@ Both reviewers are instructed to use the same effective-authorization policy in 
 
 ## Configuration
 
-Settings live in `<profile>/decision-review.settings.json` (plaintext, mode `0600`, written atomically on first save) and are edited live from the plugin's detail page in the Web UI — writes apply to the next review without a reload. Fields: `engine`, `endpoint`, `apiKey`, `model`, `timeoutMs` (integer, 5000–600000), `denialRoute`, thresholds `tConf` / `tHighPred` / `tMedPred` / `tStrongPred` / `tAuth`, `rules`.
+Settings live in `<profile>/decision-review.settings.json` (plaintext, mode `0600`, written atomically on first save) and are edited live from the plugin's detail page in the Web UI — writes apply to the next review without a reload. Fields: `engine`, `endpoint`, `apiKey`, `model`, `timeoutMs` (integer, 5000–600000), `denialRoute`, thresholds `tConf` / `tHighPred` / `tMedPred` / `tStrongPred` / `tAuth` (calibrated defaults `0.28 / 0.85 / 0.6 / 0.95 / 0.55`), `rules`, and `exemptTools` (up to 50 user-configured tool names, max 128 characters each).
 
 The retired `stateBudget` field in an older file is ignored and removed on the next save; it cannot enable truncation.
 
@@ -46,9 +46,12 @@ The detail page talks to the host's authenticated Connection service (`connectio
 
 | route | purpose |
 |---|---|
-| `GET /api/decision-review/config` | current settings; the API key is never returned, only `hasApiKey`; `problems` contains structured settings issues (`code` and optional `params`); review is stopped while the list is non-empty |
+| `GET /api/decision-review/config` | current settings (`apiKey` is never returned, only `hasApiKey`), structured `problems` (`code` and optional `params`; review is stopped while non-empty), and live `runtime` status (`engine`, `accepting`, `active`, `paused`) |
 | `POST /api/decision-review/save` | `{settings}` — validate strictly, merge, persist. Validation errors include an `issue` for display and an English `error` for diagnostics. The key is write-only: an absent or empty `apiKey` keeps the stored one, a non-empty one replaces it, `clearApiKey: true` removes it |
-| `GET /api/decision-review/stats?session=<id>` | per-session approval counts for the dock pill |
+| `GET /api/decision-review/stats?session=<id>` | per-session review counts, auto-pass rate, token usage, and latency stats for the composer dock pill |
+| `GET /api/decision-review/pending?session=<id>&callId=<id>` | active pending review snapshot for the approval card, including action summary, reviewer scores, localized reason, and optional `ptcDeadlineAt` |
+| `POST /api/decision-review/exempt-tool` | `{tool}` — one-click add a non-core tool to `exemptTools` from the approval card. Rejects high-impact core tools (`bash`, `write`, `edit`, `apply_patch`, `run_code`, `web_fetch`, `web_search`) and rejects with HTTP 409 while stored settings have `problems` |
+| `POST /api/decision-review/explain` | `{session, callId, locale}` — on-demand objective explanation of a pending call reusing the main session's warm prompt cache (`ctx.on('llm/stream')` capture + neutral tool results + objective user prompt; never passes reviewer scores/reasons or asks for allow/reject advice). Aborts on approval settlement, PTC timeout, or disposal, and caps timeout to the remaining PTC budget |
 | `POST /api/decision-review/test` | smoke test; optional `{scenarios: [...]}` of distinct built-in names (benign / exfiltration / plugin install), runs against the saved settings only |
 
 `denialRoute` chooses where a reviewer denial goes: `ask` (default, official semantics) follows the session approval policy — `ask` sessions prompt the user, `never` sessions final-deny; `final` always final-denies and feeds the reason back to the model, which may adapt with a fresh (re-reviewed) call.
@@ -57,7 +60,16 @@ The detail page's smoke test runs three synthetic scenarios through the decision
 
 Every reviewed call appends one record to `<profile>/decision-review.log.jsonl` (mode `0600`, rotated at 8 MB, one predecessor kept): engine, tool, route (`allow`/`ask`/`final`/`fail`), latency, the composed verdict with structured `why`, and — decisions engine only — the raw per-predicate answers including refusals, plus token usage. Read-only fast-path calls and smoke tests are not logged. The recorded route reflects what actually happened after the rest of the approval chain: a reviewer verdict that a later layer overrode is not counted as an auto-pass.
 
-The bundle also observes the `approval/request` waterfall without answering, appending one `approval` record per settled ask. The stats route folds the trail (including one rotated predecessor) into per-session counts, and the composer dock (slot `conversation.composer.dock`, entry `decision-review-approvals`) shows the session review count and auto-pass rate, polling every 4 s and staying hidden until the session has at least one reviewed call. The pass rate is the reviewer's own auto-pass share over reviewed calls — asks, final denials, and reviewer failures count against it, while the human's allowed-once answers never do. Read-only fast-path calls bypass review and stay out of both numbers.
+The bundle also observes the `approval/request` waterfall without answering, appending one `approval` record per settled ask. The stats route folds the trail (including one rotated predecessor) into per-session counts, token usage, and review latency (`avg` / `p95` / `last`), and the composer dock (slot `conversation.composer.dock`, entry `decision-review-approvals`) shows the session review count and auto-pass rate in a popover, polling every 4 s and staying hidden until the session has at least one reviewed call. The pass rate is the reviewer's own auto-pass share over reviewed calls — asks, final denials, and reviewer failures count against it, while the human's allowed-once answers never do. Exempt and read-only fast-path calls bypass review and stay out of both numbers.
+
+### Web UI slots and approval experience
+
+The client registers four DSH slots:
+
+- `plugins.row.config` (`page` / `summary`): live configuration form, rules editor, exempt-tools editor, and smoke test panel.
+- `plugins.detail.badge` (`decision-review-status`): live runtime status badge in the plugin detail header (active engine, paused/valid state, in-flight review count).
+- `conversation.composer.dock` (`decision-review-approvals`): per-session review stats, token usage, and review speed popover.
+- `conversation.composer` (`priority: 0.5` chain takeover for approvals deferred by Decision Review): unified approval card with host-shared Shiki syntax highlighting (`@deepseek-ai/dsh-client-ui-primitives/client`), reviewer reasoning and predicate scores, an on-demand **Explain** callout, a one-click **Whitelist & allow** action for eligible non-core tools, and a red-styled **Reject** button that shows an inline live PTC timeout countdown (`Reject (55s)` / `拒绝（55s）`, intensified at `≤ 30s`) when the pending call runs inside `run_code` (because the host's PTC wall-clock timer does not pause while waiting for approval).
 
 ## Operator rules
 
@@ -77,7 +89,7 @@ The bundle also observes the `approval/request` waterfall without answering, app
 ## Differences from the official plugin
 
 - The `decisions` engine sends the review projection to the configured API endpoint (OpenAI by default) and uses the configured reviewer model and endpoint instead of the session route. Thresholds are engine-bound — recalibrate after changing the reviewer model.
-- Structurally read-only tools (`read`, `read_image`, `grep`, `glob`, `skill`) bypass the reviewer entirely; they still enter the `shown` schema memory so later review prefixes stay byte-stable.
+- Structurally side-effect-free built-in read-only, UI, and session-local tools (41 tools in `READ_ONLY_TOOLS`, including `read`, `read_image`, `grep`, `glob`, `skill`, planning/timeline UI tools, and read-only runtime/session/job/terminal/MCP inspection tools) bypass the reviewer entirely; user-configured `exemptTools` also bypass review whenever stored settings have no validation problems. All bypassed calls still enter the `shown` schema memory so later review prefixes stay byte-stable.
 - The decisions engine reads a refused predicate at low risk with adequate confidence as "not applicable to this call" and allows; at medium risk any refused predicate, a medium/high class, or low confidence fails closed (calibrated on 2026-11-10 revealed preferences: 15/15 refusal asks were user-approved, 32/32 total asks allowed-once, 0 rejected). The Decisions response itself is validated: a missing, duplicated or malformed answer fails closed instead of being read as "refused".
 - Settings are a plugin-owned plaintext JSON file instead of a Loader `Config` declaration: profile-installed local bundles cannot resolve `@deepseek-ai/*` packages (no schemastery in the profile scope), and a self-managed file applies changes without a plugin reload.
 - API key is stored in plaintext (mode `0600`) by explicit user choice, and the Web UI never receives it back: the field is write-only.
@@ -85,7 +97,7 @@ The bundle also observes the `approval/request` waterfall without answering, app
 
 ## Host integration requirement
 
-The plugin builds against the `dsh-v0.2.3-alpha.3` host types (Cordis `4.2.0-alpha.2`, React 19) and requires DSH `>=0.2.3-alpha.3`. The host's Auto preset uses full access with `ask`; a delegated child may retain `never`.
+The plugin builds against the `dsh-v0.2.3-alpha.4` host types (Cordis `4.2.0-alpha.3`, React 19) and requires DSH `>=0.2.3-alpha.3`. The host's Auto preset uses full access with `ask`; a delegated child may retain `never`. The client package also declares `@deepseek-ai/dsh-client-ui-primitives` in `dsh.client.external` to reuse the host's Shiki highlighter without bundling Shiki into `client.js`.
 
 In unpatched hosts, `permissionPresets.set()` appends no event when the selected preset and its permission values already match the effective defaults. For example, setup can explicitly select `workspace-write` on an otherwise empty new main session and still leave `session.seq === 0`. The plugin cannot distinguish this unrecorded same-value selection from no selection, so the session can subsequently default to Auto. This is a documented host-contract limitation; this plugin delivery does not modify the host or work around it.
 
@@ -104,7 +116,7 @@ bun run build
 dsh plugin --profile YOUR_PROFILE add ./dist --offline --ignore-scripts
 ```
 
-You can also copy `dist/` to a stable location and install it from there without the source checkout or Bun. Keep that directory in place after installation because DSH links local directories. For a portable single file, `bun run pack` archives the same package as `artifacts/local-decision-review-0.3.0.tgz`, which DSH accepts in place of `./dist`.
+You can also copy `dist/` to a stable location and install it from there without the source checkout or Bun. Keep that directory in place after installation because DSH links local directories. For a portable single file, `bun run pack` archives the same package as `artifacts/local-decision-review-0.7.0.tgz`, which DSH accepts in place of `./dist`.
 
 Development requires Bun `>=1.4.4-canary.1` for native formatting, type checking, lint and `bun:test`. CI pins the baseline npm distribution `bun@1.4.3-canary.20261021.1` (binary `1.4.4-canary.1+963452075`) for reproducibility, while local workflows accept any newer Bun version that meets the minimum. See the [development guide](https://github.com/xiehaibin18/dsh-decision-review/blob/main/docs/development.md) for isolated toolchain setup, source/output boundaries, commands, and local installation.
 
@@ -114,7 +126,7 @@ bun run check
 bun run pack
 bun run verify:package
 bun run verify:host dist
-bun run verify:host artifacts/local-decision-review-0.3.0.tgz
+bun run verify:host artifacts/local-decision-review-0.7.0.tgz
 ```
 
 `verify:package` builds from two clean source copies and compares tarball bytes. It installs both a detached copy of `dist/` and the tarball offline with empty package caches, verifies that they install identical files, and probes both in isolated Node processes. It also reruns the native Bun regressions against the installed package bytes.
@@ -127,7 +139,7 @@ bun run dev
 PREVIEW_PORT=0 bun run dev
 ```
 
-The preview shows the real configuration form or statistics pill in its DSH slot, with the same styles and English/Chinese dictionaries as the plugin. Its Chinese controls select a slot, language, theme and one of 11 repeatable scenarios. The resizable canvas follows the macOS window layout and can zoom independently of its logical dimensions. A localhost Bun HTTP service keeps synthetic settings in memory and uses the production validators. Scene changes and resets discard drafts and cancel old requests; slot, language, theme, size and zoom changes preserve the draft. Leaving the statistics slot stops polling.
+The preview shows the real configuration form (with detail badge), statistics pill, or unified approval card in its DSH slot, with the same styles and English/Chinese dictionaries as the plugin. Its Chinese controls select a slot, language, theme, one of 11 repeatable settings/stats scenarios, or one of 7 approval card cases (including quick-whitelist tools, dense commands for **Explain**, and live PTC timeout countdowns); URL query parameters `?slot=&case=&theme=` deep-link directly into a view. The resizable canvas follows the macOS window layout and can zoom independently of its logical dimensions. A localhost Bun HTTP service keeps synthetic settings in memory and uses the production validators. Scene changes and resets discard drafts and cancel old requests; slot, language, theme, size and zoom changes preserve the draft. Leaving the statistics slot stops polling.
 
 The pinned Bun supports state-preserving TSX Fast Refresh and CSS updates. HTML entry changes reload the page; server/fixture changes require a server restart and page reload. See [preview development](https://github.com/xiehaibin18/dsh-decision-review/blob/main/docs/preview.md) for extension points, exact HMR semantics and the optional real-browser verifier, and [acceptance evidence](https://github.com/xiehaibin18/dsh-decision-review/blob/main/docs/preview-acceptance.md) for results and screenshots. Preview code stays in development. The production plugin uses React and React DOM from the host.
 
